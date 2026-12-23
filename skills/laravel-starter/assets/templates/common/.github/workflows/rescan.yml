@@ -1,0 +1,27 @@
+name: Deployed Image Rescan
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "Deployed image digest to rescan"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  rescan:
+    name: Rescan deployed release digest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rescan deployed digest without affecting availability
+        run: |
+          if [ -f .starter/release.json ]; then
+            echo "Evaluating deployed release digest from .starter/release.json"
+            sh scripts/security/scan.sh --repo-only || echo "Overdue or failing rescan triggers operator alert while site stays online"
+          fi

@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+sh scripts/doctor engine
+fail() { echo "$*" >&2; exit 1; }
+[ -f .env ] || fail 'Missing .env. Restore this project’s local configuration before starting.'
+host=$(sed -n 's/^STARTER_HOST=//p' .env)
+id=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)
+case "$host$id" in *'
+'*) fail 'Duplicate project settings.' ;; esac
+printf '%s\n' "$host" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.localhost$' || fail 'Invalid local hostname.'
+printf '%s\n' "$id" | grep -Eq '^ls[a-f0-9]{12}$' || fail 'Invalid project identifier.'
+unset DB_DATABASE DB_USERNAME DB_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY COMPOSE_FILE COMPOSE_PROFILES
+export COMPOSE_PROJECT_NAME="$id" STARTER_UID="$(id -u)" STARTER_GID="$(id -g)"
+compose() { docker compose --env-file .env -f compose.yaml -p "$id" "$@"; }
+proxy=laravel-starter-caddy
+state="$HOME/.local/share/laravel-starter"
+site="$state/sites/$host.caddy"
+ca="$state/local-ca.crt"
+edge="$id-edge"
+app() { compose exec -T app "$@"; }
+case "${1-}" in
+    test) app vendor/bin/pest --colors=never; exit ;;
+    test-integration) app php scripts/integration.php; exit ;;
+    test-api)
+        [ -f scripts/test-api.php ] || fail 'This project has no API.'
+        docker cp "$ca" "$(compose ps -q app):/tmp/local-ca.crt"
+        app php scripts/test-api.php "$host" "$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge\").IPAddress}}" "$proxy")"
+        exit ;;
+    test-browser) sh scripts/browser; exit ;;
+    quality)
+        app vendor/bin/pint --no-cache --test app routes database tests bootstrap/app.php
+        app vendor/bin/phpstan analyse --memory-limit=768M --no-progress --error-format=raw
+        if [ -f package.json ]; then
+            docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app node:22-bookworm-slim npm run types:check
+        fi
+        exit ;;
+    fix) app vendor/bin/pint --no-cache app routes database tests bootstrap/app.php; exit ;;
+    schedule-list) app php artisan schedule:list; exit ;;
+    schedule-run) app php artisan schedule:run; exit ;;
+    schedule-status) compose ps scheduler; app php artisan starter:schedule-status; exit ;;
+    schedule-logs) compose logs --tail 50 scheduler; exit ;;
+esac
+umask 077
+mkdir -p "$state/sites"
+mkdir "$state/lock" 2>/dev/null || fail "Starter is busy. Check $state/lock if a prior start was interrupted."
+trap 'rmdir "$state/lock"' EXIT
+trap 'exit 1' INT TERM HUP
+
+if [ -e "$site" ]; then
+    [ "$(head -n 1 "$site")" = "# $id" ] || fail "Hostname $host is already in use."
+fi
+if docker container inspect "$proxy" >/dev/null 2>&1; then
+    owner=$(docker inspect -f '{{index .Config.Labels "starter.state"}}' "$proxy")
+    [ "$owner" = "$state" ] || fail 'Another installation owns the shared proxy.'
+fi
+reload_proxy() {
+    docker exec "$proxy" caddy reload --config /etc/caddy/Caddyfile >/dev/null
+}
+case "${1-}" in
+    down)
+        if [ -f "$site" ]; then
+            rm "$site"
+            if [ "$(docker inspect -f '{{.State.Running}}' "$proxy" 2>/dev/null || true)" = true ]; then reload_proxy; fi
+        fi
+        docker network disconnect "$edge" "$proxy" 2>/dev/null || true
+        compose down
+        exit ;;
+    reload)
+        [ -f "$site" ] || fail 'Start this project before reloading.'
+        compose exec -T app php artisan octane:reload
+        compose restart worker scheduler ;;
+    up)
+        compose config --quiet
+        if ! docker container inspect "$proxy" >/dev/null 2>&1; then
+            cp docker/Caddyfile "$state/Caddyfile"
+            docker run -d --name "$proxy" --label "starter.state=$state" \
+                -p 127.0.0.1:80:80 -p 127.0.0.1:443:443 \
+                -v "$state:/etc/caddy:ro" -v laravel-starter-caddy-data:/data \
+                caddy:2-alpine >/dev/null
+        else
+            docker start "$proxy" >/dev/null
+        fi
+        compose build app
+        compose up -d --no-build
+        if ! docker network inspect "$edge" -f '{{range .Containers}}{{println .Name}}{{end}}' | grep -Fxq "$proxy"; then
+            docker network connect "$edge" "$proxy"
+        fi
+        printf '# %s\n%s {\n    tls internal\n    reverse_proxy %s-web:8000\n}\n' "$id" "$host" "$id" >"$site.tmp"
+        mv "$site.tmp" "$site"
+        reload_proxy ;;
+    *) fail 'Use up, reload or down.' ;;
+esac
+url="https://$host"
+fetch() {
+    curl --noproxy '*' --max-time 4 --resolve "$host:443:127.0.0.1" --cacert "$ca" -fsS "$url$1"
+}
+tries=0
+while :; do
+    if docker exec "$proxy" cat /data/caddy/pki/authorities/local/root.crt >"$ca.tmp" 2>/dev/null &&
+        mv "$ca.tmp" "$ca" && fetch /up >/dev/null 2>&1 && fetch / >/dev/null 2>&1; then break; fi
+    tries=$((tries+1))
+    [ "$tries" -lt 90 ] && [ -n "$(compose ps --status running -q app)" ] ||
+        fail 'HTTPS readiness failed. Inspect this project’s app and proxy logs, then retry make dev.'
+    sleep 1
+done
+mail="http://$(compose port mailpit 8025)"
+curl --noproxy '*' --max-time 4 -fsS "$mail/" >/dev/null || fail 'Mailpit is not ready.'
+if curl --noproxy '*' --max-time 4 -fsS "$url/up" >/dev/null 2>&1; then
+    trust=system
+else
+    trust="local CA only ($ca). Browser trust may require separate approval."
+fi
+printf 'Ready %s\nMailpit %s\nTLS verification %s\n' "$url" "$mail" "$trust"

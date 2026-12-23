@@ -1,0 +1,9 @@
+services:
+  mongodb:
+    image: mongo:8.0
+    networks: [private]
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

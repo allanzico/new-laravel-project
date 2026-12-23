@@ -1,0 +1,9 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    networks: [private]
+  horizon:
+    image: "${COMPOSE_PROJECT_NAME:?}-app"
+    networks: [private]
+    command: ["php", "artisan", "horizon"]
+    stop_grace_period: 70s

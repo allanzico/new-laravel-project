@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema","template","framework","packages","groups","managed"],
+  "properties": {
+    "schema": {"const": 1},
+    "template": {"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "framework": {
+      "type":"object","required":["language","release"],"additionalProperties":false,
+      "properties":{"language":{"const":"php"},"release":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"}}
+    },
+    "packages":{"type":"object","required":["laravel/framework","laravel/octane","league/flysystem-aws-s3-v3"],"additionalProperties":{"type":"string"}},
+    "groups":{
+      "type":"object","required":["Stack","Features","Quality","Deploy","Operations"],
+      "maxProperties":5,"additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}
+    },
+    "managed":{"type":"object","minProperties":1,"additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
+    "preset":{"type":"string"},
+    "history":{
+      "type":"array",
+      "items":{
+        "type":"object",
+        "required":["at","action","summary"],
+        "properties":{
+          "at":{"type":"string"},
+          "action":{"type":"string"},
+          "from":{"type":"object"},
+          "to":{"type":"object"},
+          "branch":{"type":["string","null"]},
+          "summary":{"type":"string"}
+        }
+      }
+    }
+  }
+}

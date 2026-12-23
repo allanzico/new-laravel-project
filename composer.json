@@ -1,0 +1,17 @@
+{
+  "name": "laravel-starter/cli",
+  "description": "Portable Laravel Starter CLI and generator package",
+  "type": "project",
+  "require": {
+    "php": ">=8.1"
+  },
+  "bin": [
+    "bin/starter"
+  ],
+  "autoload": {
+    "classmap": [
+      "skills/laravel-starter/scripts/src/",
+      "skills/laravel-starter/scripts/config/"
+    ]
+  }
+}

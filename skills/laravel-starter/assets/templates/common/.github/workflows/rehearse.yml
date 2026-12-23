@@ -1,0 +1,42 @@
+name: Release Rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Release commit SHA to rehearse"
+        required: false
+  workflow_run:
+    workflows: ["CI and Verified Release Image"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    name: Blue-green deployment and rollback rehearsal
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Build and verify candidate release image
+        run: make security
+
+      - name: Run zero-downtime deployment and rollback rehearsal
+        run: sh scripts/release/rehearse.sh all
+
+      - name: Upload bound release record
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsed-${{ github.sha }}
+          path: |
+            .starter/release.json
+            .starter/security-report.json

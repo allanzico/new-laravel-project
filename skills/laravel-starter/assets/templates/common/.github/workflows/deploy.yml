@@ -1,0 +1,39 @@
+name: Promote Verified Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "Immutable image digest (sha256:...)"
+        required: true
+      environment:
+        description: "Target environment (staging or production)"
+        default: "production"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: Validate release record and promote by digest
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Verify release gate before promotion
+        run: |
+          php -r '
+            require "scripts/deploy/promote.php";
+            $release = json_decode(file_get_contents(".starter/release.json"), true, flags: JSON_THROW_ON_ERROR);
+            $res = DeployGate::check($release, $argv[1], $release["deploy"], ["trigger" => "manual"]);
+            if (!$res["allowed"]) { fwrite(STDERR, $res["reason"] . "\n"); exit(1); }
+            echo "Promotion gate passed for " . $argv[1] . "\n";
+          ' "${{ inputs.digest }}"

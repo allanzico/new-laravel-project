@@ -1,0 +1,87 @@
+services:
+  app:
+    image: "${COMPOSE_PROJECT_NAME:?}-app"
+    build:
+      context: ./docker
+      target: runtime
+    working_dir: /app
+    environment:
+      STARTER_LOCAL_ID: "${COMPOSE_PROJECT_NAME:?}"
+    user: "${STARTER_UID:-1000}:${STARTER_GID:-1000}"
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      s3:
+        condition: service_started
+    command: ["sh", "scripts/serve"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/up"]
+      interval: 3s
+      timeout: 3s
+      retries: 45
+    networks:
+      private: {}
+      edge:
+        aliases: ["${COMPOSE_PROJECT_NAME:?}-web"]
+
+  worker: &background
+    image: "${COMPOSE_PROJECT_NAME:?}-app"
+    pull_policy: never
+    user: "${STARTER_UID:-1000}:${STARTER_GID:-1000}"
+    working_dir: /app
+    volumes: [".:/app"]
+    networks: [private]
+    depends_on:
+      app:
+        condition: service_healthy
+    command: ["php", "artisan", "queue:work", "database", "--tries=3", "--timeout=60", "--backoff=5", "--sleep=1"]
+    stop_grace_period: 70s
+  scheduler:
+    <<: *background
+    command: ["php", "artisan", "schedule:work"]
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: "${DB_DATABASE:?}"
+      POSTGRES_USER: "${DB_USERNAME:?}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?}"
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1::8025"
+    networks: [private, mailbox]
+
+  s3:
+    image: chrislusf/seaweedfs:4.09
+    command: ["mini", "-dir=/data", "-s3.port=9000", "-ip.bind=0.0.0.0", "-admin.ui=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:?}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:?}"
+    volumes:
+      - objects:/data
+    networks: [private]
+
+volumes:
+  db: {}
+  objects: {}
+
+networks:
+  mailbox: {}
+  private:
+    internal: true
+  edge:
+    name: "${COMPOSE_PROJECT_NAME:?}-edge"

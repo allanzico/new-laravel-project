@@ -1,0 +1,115 @@
+name: CI and Verified Release Image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Pull request checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, pcntl, zip, swoole
+          coverage: none
+
+      - name: Setup Node when frontend is present
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Validate and install locked dependencies
+        run: |
+          composer validate --strict
+          composer install --no-interaction --prefer-dist
+          if [ -f package.json ]; then
+            npm ci --ignore-scripts --no-audit --no-fund
+          fi
+
+      - name: Quality checks
+        run: |
+          vendor/bin/pint --no-cache --test app routes database tests bootstrap/app.php
+          vendor/bin/phpstan analyse --memory-limit=768M --no-progress --error-format=raw
+          if [ -f package.json ]; then
+            npm run types:check
+            npm run build
+          fi
+
+      - name: Run Pest tests
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ":memory:"
+          SESSION_DRIVER: array
+          CACHE_STORE: array
+          QUEUE_CONNECTION: sync
+          MAIL_MAILER: array
+        run: vendor/bin/pest --colors=never
+
+      - name: Trivy repository security check
+        run: sh scripts/security/scan.sh --repo-only
+
+  release-image:
+    name: Build, scan and publish release image
+    needs: checks
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, boot-check and scan release image
+        env:
+          STARTER_RELEASE_IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+        run: sh scripts/security/scan.sh
+
+      - name: Push verified release image and record digest
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}:${{ github.sha }}"
+          docker push "$IMAGE"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE" | sed 's/.*@//')
+          php -r '
+            $f = ".starter/release.json";
+            $r = json_decode(file_get_contents($f), true);
+            $r["digest"] = $argv[1];
+            file_put_contents($f, json_encode($r, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+          ' "$DIGEST"
+
+      - name: Upload release and security reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence-${{ github.sha }}
+          path: |
+            .starter/release.json
+            .starter/security-report.json

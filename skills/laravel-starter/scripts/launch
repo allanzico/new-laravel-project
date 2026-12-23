@@ -1,0 +1,238 @@
+#!/bin/sh
+set -eu
+skill=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd)
+fail() { echo "$*" >&2; exit 1; }
+action=${1-}
+case "$action" in
+    doctor) exec sh "$skill/scripts/doctor" ;;
+    review|validate) [ "$#" -eq 3 ] || fail 'Expected an empty directory and JSON request.' ;;
+    create) [ "$#" -eq 4 ] || fail 'Missing review approval.' ;;
+    inspect|config|what-changed) [ "$#" -eq 2 ] || fail 'Expected a project directory.' ;;
+    change-preview) [ "$#" -eq 3 ] || fail 'Expected a project directory and JSON request.' ;;
+    change-apply) [ "$#" -eq 4 ] || fail 'Expected a project directory, JSON request and preview approval.' ;;
+    preset) [ "$#" -ge 2 ] || fail 'Use preset list, show, save or delete.' ;;
+    drafts) ;;
+    draft-save) [ "$#" -eq 3 ] || fail 'Expected a target directory and JSON request.' ;;
+    resume|resume-apply|discard|restart) [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || fail 'Expected a project name or directory.' ;;
+    clear-uncertain) [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || fail 'Expected a project name or directory.' ;;
+    *) fail 'Use review, validate, create, inspect, change-preview, change-apply, preset, drafts, resume, discard or doctor.' ;;
+esac
+
+resolve_path() {
+    case "$1" in
+        /*) p=$1 ;;
+        *) p=$PWD/$1 ;;
+    esac
+    if [ -d "$p" ]; then
+        CDPATH='' cd -P "$p" && pwd
+    else
+        parent=$(CDPATH='' cd -P "$(dirname "$p")" && pwd) || fail 'Choose an existing parent directory.'
+        [ -w "$parent" ] || fail 'The parent directory is not writable.'
+        printf '%s/%s\n' "$parent" "$(basename "$p")"
+    fi
+}
+
+run_php() {
+    script=$1
+    shift
+    if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
+        php "$script" "$@"
+    else
+        sh "$skill/scripts/doctor" engine
+        state=${STARTER_STATE_DIR:-${HOME:-/tmp}/.local/share/laravel-starter}
+        mkdir -p "$state"
+        docker run --rm -e STARTER_STATE_DIR=/starter-state -v "$state:/starter-state" -v "$skill:/skill:ro" \
+            php:8.4-cli-bookworm php "/skill/scripts/$(basename "$script")" "$@"
+    fi
+}
+
+# Handle preset / draft management actions that do not write to a target workspace.
+case "$action" in
+    preset|drafts)
+        run_php "$skill/scripts/plan.php" "$@"
+        exit ;;
+    discard|restart|clear-uncertain)
+        run_php "$skill/scripts/plan.php" "$@"
+        exit ;;
+    resume)
+        arg=$2
+        if [ -e "$arg" ]; then arg=$(resolve_path "$arg"); fi
+        run_php "$skill/scripts/plan.php" resume "$arg" "${3-}"
+        exit ;;
+    draft-save)
+        target=$(resolve_path "$2")
+        run_php "$skill/scripts/plan.php" draft-save "$target" "$3"
+        exit ;;
+esac
+
+# Handle existing-project inspection and feature changes.
+case "$action" in
+    inspect|config|what-changed|change-preview|change-apply)
+        target=$(resolve_path "$2")
+        [ -f "$target/boilerplate.json" ] || fail 'No boilerplate.json found in this directory.'
+        if [ "$action" = change-preview ]; then
+            if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
+                php "$skill/scripts/plan.php" change-preview "$target" "$3"
+            else
+                sh "$skill/scripts/doctor" engine
+                docker run --rm -v "$target:$target" -v "$skill:/skill:ro" php:8.4-cli-bookworm php /skill/scripts/plan.php change-preview "$target" "$3"
+            fi
+            exit
+        fi
+        if [ "$action" != change-apply ]; then
+            if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
+                php "$skill/scripts/plan.php" "$action" "$target"
+            else
+                sh "$skill/scripts/doctor" engine
+                docker run --rm -v "$target:$target" -v "$skill:/skill:ro" php:8.4-cli-bookworm php /skill/scripts/plan.php "$action" "$target"
+            fi
+            exit
+        fi
+        sh "$skill/scripts/doctor" engine
+        if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
+            applied=$(php "$skill/scripts/change.php" apply-files "$target" "$3" "$4")
+        else
+            applied=$(docker run --rm -v "$target:$target" -v "$skill:/skill:ro" php:8.4-cli-bookworm php /skill/scripts/change.php apply-files "$target" "$3" "$4")
+        fi
+        case "$applied" in
+            *'"applied":true'*) ;;
+            *) printf '%s\n' "$applied"; exit 0 ;;
+        esac
+        branch=$(printf '%s' "$applied" | sed -n 's/.*"branch":"\([^"]*\)".*/\1/p')
+        cd "$target"
+        [ -f .env ] || fail 'Missing .env in target project.'
+        id=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)
+        export COMPOSE_PROJECT_NAME="$id" STARTER_UID="$(id -u)" STARTER_GID="$(id -g)"
+        compose_cmd="docker compose --env-file .env -f compose.yaml -p $id"
+        if [ -n "$($compose_cmd ps --status running -q app 2>/dev/null || true)" ]; then
+            $compose_cmd exec -T -e COMPOSER_HOME=/tmp/composer app composer update laravel/sanctum dedoc/scramble --with-dependencies --no-interaction --no-progress
+            $compose_cmd exec -T app vendor/bin/pint --quiet --no-cache app routes database tests bootstrap/app.php
+            $compose_cmd exec -T app php scripts/initialize.php
+            sh scripts/dev reload
+        else
+            $compose_cmd build app
+            $compose_cmd run --rm --no-deps -T -e COMPOSER_HOME=/tmp/composer app composer update laravel/sanctum dedoc/scramble --with-dependencies --no-interaction --no-progress
+            $compose_cmd run --rm --no-deps -T app vendor/bin/pint --quiet --no-cache app routes database tests bootstrap/app.php
+            sh scripts/dev up
+        fi
+        make quality
+        make test
+        make test-integration
+        if [ -f scripts/test-api.php ]; then make test-api; fi
+        if [ -f scripts/browser ]; then make test-browser; fi
+        if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
+            php "$skill/scripts/change.php" record-applied "$target" "$3" "$branch"
+        else
+            docker run --rm -v "$target:$target" -v "$skill:/skill:ro" php:8.4-cli-bookworm php /skill/scripts/change.php record-applied "$target" "$3" "$branch"
+        fi
+        exit ;;
+esac
+
+# New-project review, validate, create, and interrupted-setup resume-apply.
+case "$2" in
+    /*) path=$2 ;;
+    *) path=$PWD/$2 ;;
+esac
+[ ! -L "$path" ] || fail 'Select an empty workspace directly.'
+if [ -d "$path" ]; then
+    target=$(CDPATH='' cd -P "$path" && pwd)
+else
+    parent=$(CDPATH='' cd -P "$(dirname "$path")" && pwd) || fail 'Choose an existing parent directory.'
+    [ -w "$parent" ] || fail 'The parent directory is not writable.'
+    target=$parent/$(basename "$path")
+fi
+case "$target" in *:*|*,*|*'
+'*) fail 'Choose a simple path without mount separators or newlines.' ;; esac
+
+check_target() {
+    [ ! -L "$target" ] || fail 'Refusing a symbolic link.'
+    if [ -e "$target" ]; then
+        [ -d "$target" ] && [ -w "$target" ] && [ -r "$target" ] || fail 'Select a writable directory.'
+        entries=$(ls -A "$target") || fail 'Cannot inspect target.'
+        [ -z "$entries" ] || fail 'Choose an empty workspace. Existing files are protected.'
+    fi
+}
+
+if [ "$action" = resume-apply ]; then
+    sh "$skill/scripts/doctor" engine
+    state_json=$(run_php "$skill/scripts/plan.php" resume "$target")
+    case "$state_json" in
+        *'"auto_retry_allowed":true'*) ;;
+        *)
+            printf '%s\n' "$state_json" >&2
+            fail 'Cannot automatically resume while an uncertain migration or conflict remains unresolved.' ;;
+    esac
+    if [ -f "$target/boilerplate.json" ] && [ -f "$target/.env" ]; then
+        host=$(sed -n 's/^STARTER_HOST=//p' "$target/.env")
+        sh "$skill/scripts/doctor" preflight "$host"
+        cd "$target"
+        sh scripts/dev up
+        run_php "$skill/scripts/change.php" draft-discard "$target"
+        exit 0
+    fi
+    fail 'Use review and create with the resumed choices to finish setting up the empty workspace.'
+fi
+
+check_target
+response=$(run_php "$skill/scripts/plan.php" "$action" "$target" "$3" "${4-}")
+if [ "$action" != create ]; then printf '%s\n' "$response"; exit; fi
+host=$(printf '%s\n' "$response" | head -n 1)
+review=$(printf '%s\n' "$response" | tail -n 1)
+sh "$skill/scripts/doctor" preflight "$host"
+case "$review" in
+    *'"type":"api"'*) build=generator ;;
+    *) build=web-generator ;;
+esac
+image=laravel-starter-$build:1.0.0
+recovery_mode=retry
+case "$review" in
+    *'"recovery_mode":"stop"'*) recovery_mode=stop ;;
+esac
+
+retry_safe() {
+    step=$1
+    shift
+    tries=0
+    max=1
+    if [ "$recovery_mode" != "stop" ]; then max=3; fi
+    while :; do
+        tries=$((tries + 1))
+        if "$@"; then
+            run_php "$skill/scripts/change.php" draft-step-ok "$target" "$step" || true
+            return 0
+        fi
+        if [ "$tries" -ge "$max" ]; then
+            run_php "$skill/scripts/change.php" draft-step-fail "$target" "$step" "Step $step failed after $tries attempt(s)." "Check Docker/network availability and run resume." 0 "$tries" || true
+            return 1
+        fi
+        sleep "$tries"
+    done
+}
+
+retry_safe build_generator docker build --target "$build" -t "$image" "$skill/assets/templates/php/docker"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/laravel-starter.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' INT TERM HUP
+printf '%s\n' "$review" | docker run -i --rm --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e COMPOSER_HOME=/tmp/composer -e CI=1 \
+    -v "$skill:/skill:ro" -v "$stage:/out" -w /tmp "$image" \
+    sh -ec 'php /skill/scripts/generate.php && tar -cf /out/application.tar app'
+tar -xf "$stage/application.tar" -C "$stage"
+rm "$stage/application.tar"
+[ -f "$stage/app/boilerplate.json" ] || fail 'Incomplete generation. Destination unchanged.'
+sh "$skill/scripts/doctor" preflight "$host"
+check_target
+if [ ! -d "$target" ]; then mkdir "$target"; fi
+# Include dotfiles and refuse to replace files introduced during generation.
+for source in "$stage/app/"* "$stage/app/".[!.]* "$stage/app/"..?*; do
+    [ -e "$source" ] || continue
+    mv -n "$source" "$target/"
+    [ ! -e "$source" ] || fail 'Destination changed during publish. Inspect the partial project.'
+done
+run_php "$skill/scripts/change.php" draft-step-ok "$target" "generate_files" || true
+cd "$target"
+if retry_safe start_stack sh scripts/dev up; then
+    run_php "$skill/scripts/change.php" draft-discard "$target" || true
+else
+    exit 1
+fi

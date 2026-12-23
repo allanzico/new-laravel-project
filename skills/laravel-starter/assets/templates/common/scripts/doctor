@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+fail() { echo "$*" >&2; exit 1; }
+port() {
+    if command -v nc >/dev/null; then
+        if nc -z -w 1 127.0.0.1 "$1" 2>/dev/null; then fail "Port $1 is busy. Free it before starting Caddy."; fi
+    elif command -v php >/dev/null; then
+        if php -r 'exit(@fsockopen("127.0.0.1", (int)$argv[1], $n, $msg, 1) ? 0 : 1);' "$1"; then
+            fail "Port $1 is busy. Free it before starting Caddy."
+        fi
+    elif curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{remote_ip}' "http://127.0.0.1:$1" | grep -q 127; then
+        fail "Port $1 is busy. Free it before starting Caddy."
+    fi
+}
+if [ "${1-}" = port ]; then port "$2"; exit; fi
+command -v docker >/dev/null || fail 'Install Docker with Compose and start its engine, then resume.'
+command -v curl >/dev/null || fail 'Install curl for HTTPS readiness checks.'
+docker compose version >/dev/null 2>&1 || fail 'Install the Docker Compose plugin.'
+if [ -n "${DOCKER_CONTEXT:-}" ]; then
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$DOCKER_CONTEXT")
+elif [ -n "${DOCKER_HOST:-}" ]; then
+    endpoint=$DOCKER_HOST
+else
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+fi
+case "$endpoint" in
+    unix://*) curl --max-time 6 --unix-socket "${endpoint#unix://}" --noproxy '*' -fsS http://localhost/_ping 2>/dev/null |
+        grep -q '^OK' || fail 'Docker engine unavailable. Start Docker or allow access to its socket and retry.' ;;
+    *) fail 'Select a local Docker context with a Unix socket.' ;;
+esac
+if [ "${1-}" = engine ]; then exit; fi
+proxy=laravel-starter-caddy
+state="$HOME/.local/share/laravel-starter"
+if docker container inspect "$proxy" >/dev/null 2>&1; then
+    owner=$(docker inspect -f '{{index .Config.Labels "starter.state"}}' "$proxy")
+    [ "$owner" = "$state" ] || fail 'Shared Caddy name already belongs to another installation.'
+    running=$(docker inspect -f '{{.State.Running}}' "$proxy")
+else
+    running=false
+fi
+if [ "$running" != true ]; then port 80; port 443; fi
+if [ -n "${2-}" ] && [ -e "$state/sites/$2.caddy" ]; then
+    fail "Hostname $2 is in use. Customize Stack and choose another hostname."
+fi
+echo 'Docker, Compose and local proxy checks passed.'

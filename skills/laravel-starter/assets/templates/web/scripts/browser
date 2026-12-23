@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+email="browser-$(openssl rand -hex 12)@example.test"
+fixture() { docker compose -p "$COMPOSE_PROJECT_NAME" -f compose.yaml exec -T app php scripts/browser-fixture.php "$email" "$@"; }
+trap 'fixture cleanup' EXIT
+trap 'exit 1' INT TERM HUP
+token=$(fixture)
+host=$(sed -n 's/^STARTER_HOST=//p' .env)
+if [ "${STARTER_BROWSER:-}" = chrome ] || {
+    [ -z "${STARTER_BROWSER:-}" ] && command -v node >/dev/null &&
+    [ -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]
+}; then
+    INVITATION="$token" TEST_HOST="$host" TEST_EMAIL="$email" STARTER_BROWSER=chrome \
+        node node_modules/@playwright/test/cli.js test tests/browser --workers=1 --reporter=list
+    exit
+fi
+printf '%s' "$token" | docker run --rm -i --network container:laravel-starter-caddy \
+    --shm-size=512m -v "$PWD/node_modules:/check/node_modules:ro" \
+    -v "$PWD/tests/browser:/check/tests:ro" -w /check -e "TEST_HOST=$host" -e "TEST_EMAIL=$email" \
+    mcr.microsoft.com/playwright:v1.58.2-noble sh -ec '
+      INVITATION=$(cat); export INVITATION
+      node node_modules/@playwright/test/cli.js test --workers=1 --reporter=list
+    '

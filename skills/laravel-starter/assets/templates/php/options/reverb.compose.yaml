@@ -1,0 +1,5 @@
+services:
+  reverb:
+    image: "${COMPOSE_PROJECT_NAME:?}-app"
+    networks: [private, edge]
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]

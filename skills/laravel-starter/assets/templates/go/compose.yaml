@@ -1,0 +1,21 @@
+services:
+  app:
+    build: ./docker
+    networks: [private, edge]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/up"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  worker:
+    build: ./docker
+    networks: [private]
+    command: ["/usr/local/bin/laravel-app", "queue:work"]
+  scheduler:
+    build: ./docker
+    networks: [private]
+    command: ["/usr/local/bin/laravel-app", "schedule:work"]
+networks:
+  private:
+    internal: true
+  edge: {}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Laravel Starter"
+  short_description: "Review and start a local Laravel project in chat"
+  default_prompt: "Use $laravel-starter to create a new Laravel project in this workspace."
