@@ -8,7 +8,7 @@ npx skills add allanzico/laravel-new-project -g -a antigravity codex claude-code
 
 > **Antigravity / T3 Code with Gemini note:** T3 Code's Antigravity provider reads global skills from `~/.gemini/config/skills/`, not `~/.agents/skills/`. Always include `-a antigravity` (or `-a '*'`), or symlink `~/.agents/skills/laravel-starter` into `~/.gemini/config/skills/laravel-starter`, and open a fresh thread. See [Setup and provider locations](skills/laravel-starter/references/setup.md) for self-hosted and per-provider paths.
 
-Open an empty folder called `inventory` and say
+Open an empty folder called `inventory` (or open a parent workspace like `~/projects` or `~` and name the project, e.g. `$laravel-starter movie script-generator`, to create a new subdirectory) and say
 
 > $laravel-starter new Laravel project
 

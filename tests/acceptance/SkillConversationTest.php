@@ -41,3 +41,23 @@ test('Reject unsafe targets, incompatible selections and stale approvals', funct
     fails(fn()=>ResolveProject::approve($new, $old['approval']), 'review');
     check(!file_exists($dir),'Rejected request wrote to workspace');
 });
+
+test('Review can target a new subdirectory inside a non-empty parent workspace without creating it', function () use ($skill) {
+    $parent = sys_get_temp_dir().'/parent-'.bin2hex(random_bytes(5));
+    mkdir($parent);
+    mkdir($parent.'/existing-project');
+    $target = $parent.'/movie-script-generator';
+    try {
+        $launch = $skill.'/scripts/launch';
+        $cmd = escapeshellarg($launch).' review '.escapeshellarg($target).' '.escapeshellarg('{"name":"movie-script-generator","draft_mode":"never"}').' 2>&1';
+        exec($cmd, $out, $code);
+        check($code === 0, 'Subdirectory review failed: '.implode("\n", $out));
+        $plan = json_decode(implode("\n", $out), true, flags: JSON_THROW_ON_ERROR);
+        check($plan['target'] === realpath($parent).'/movie-script-generator', 'Unexpected subdirectory target');
+        check($plan['groups']['Stack']['name'] === 'movie-script-generator', 'Unexpected slug');
+        check(!file_exists($target), 'Review created subdirectory prematurely');
+    } finally {
+        rmdir($parent.'/existing-project');
+        rmdir($parent);
+    }
+});

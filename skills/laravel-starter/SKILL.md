@@ -1,6 +1,6 @@
 ---
 name: laravel-starter
-description: Start a new Laravel project from chat in an empty workspace, reuse local presets and drafts, inspect an existing project's boilerplate.json, apply feature changes on a review branch, and run local security scans, previews and release rehearsals. Use for Laravel Starter, new Laravel project, Show my setup, What changed, or modifying an existing starter project.
+description: Start a new Laravel project from chat in an empty workspace or a new project subdirectory, reuse local presets and drafts, inspect an existing project's boilerplate.json, apply feature changes on a review branch, and run local security scans, previews and release rehearsals. Use for Laravel Starter, new Laravel project, Show my setup, What changed, or modifying an existing starter project.
 metadata:
   version: "1.0.0"
 ---
@@ -39,12 +39,19 @@ If the workspace already contains `boilerplate.json`, **never** run `create` or 
 
 ## Start a new project (Review)
 
-1. Infer a lowercase project slug from the empty folder or explicit request. Ask for the missing name or target with Stack if unclear. Preserve the exact target and every explicit choice. For unrelated non-starter files, suggest an empty destination and confirm it. Never delete or overwrite files.
-2. Run the launcher with the actual directory and a JSON object of non-secret choices (including `"preset":"..."` when the user asks for a named local preset such as `"usual"`):
+1. Choose the target directory and lowercase project slug:
+   - If `$PWD` is empty (and has no `boilerplate.json`), target `"$PWD"` and infer the slug from the folder name or explicit request.
+   - If `$PWD` is non-empty (such as a parent projects folder or home directory) and has no `boilerplate.json`:
+     - When the user provides a project name or description (for example `movie script-generator` → `movie-script-generator`), infer a lowercase slug and target the new subdirectory `"$PWD/<slug>"` directly (the launcher creates it on `create`, just like `laravel new <slug>`). Do **not** stop to ask for confirmation before creating a new subdirectory inside a parent or home workspace.
+     - Only ask for a project name or target if no name can be inferred from the request, or ask for a fresh folder name if `"$PWD/<slug>"` already exists and is non-empty without `boilerplate.json`. If `"$PWD/<slug>"` already has `boilerplate.json`, inspect or update that project instead of overwriting it. Never delete or overwrite existing files.
+   - Preserve the exact target and every explicit choice. Default `type` to `web` unless the user specifies `api` or `combined` (do not pause to ask for `type` before running the review).
+2. Run the launcher with the chosen target directory and a JSON object of non-secret choices (including `"preset":"..."` when the user asks for a named local preset such as `"usual"`):
 
    ```sh
-   "$skill/scripts/launch" review "$PWD" '{"name":"inventory"}'
+   "$skill/scripts/launch" review "$target" '{"name":"inventory"}'
    ```
+
+   (`$target` is `"$PWD"` when already inside an empty project directory, or `"$PWD/<slug>"` when starting from a non-empty parent or home directory.)
 
    Explicit answers override preset choices, and compatible defaults fill gaps. When a preset is applied, show what came from the preset, what was overridden and which UI settings were skipped (for example when switching a web preset to `type: "api"`). Never inherit another project's identity or secrets.
 
