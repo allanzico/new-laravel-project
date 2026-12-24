@@ -1,6 +1,12 @@
 # Laravel Starter
 
-Start a Laravel project from chat in a fresh workspace. Install the [portable, model-agnostic skill](skills/laravel-starter/SKILL.md) once in the environment where your assistant runs. [Setup and provider locations](skills/laravel-starter/references/setup.md) cover Gemini CLI, T3 Code with Gemini/Antigravity, Codex, and T3 Code with Codex or Claude.
+Start a Laravel project from chat in a fresh workspace. Install the [portable, model-agnostic skill](skills/laravel-starter/SKILL.md) once in the environment where your assistant runs:
+
+```sh
+npx skills add allanzico/laravel-new-project -g -a antigravity codex claude-code gemini-cli
+```
+
+> **Antigravity / T3 Code with Gemini note:** T3 Code's Antigravity provider reads global skills from `~/.gemini/config/skills/`, not `~/.agents/skills/`. Always include `-a antigravity` (or `-a '*'`), or symlink `~/.agents/skills/laravel-starter` into `~/.gemini/config/skills/laravel-starter`, and open a fresh thread. See [Setup and provider locations](skills/laravel-starter/references/setup.md) for self-hosted and per-provider paths.
 
 Open an empty folder called `inventory` and say
 
