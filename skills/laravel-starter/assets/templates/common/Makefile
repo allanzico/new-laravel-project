@@ -2,6 +2,9 @@ checks = build quality fix test test-integration schedule-list schedule-run sche
 ifneq ($(wildcard scripts/test-api.php),)
 checks += test-api
 endif
+ifneq ($(wildcard scripts/test-reverb.php),)
+checks += test-reverb
+endif
 ifneq ($(wildcard scripts/browser),)
 checks += test-browser
 endif

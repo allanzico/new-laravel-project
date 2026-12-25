@@ -67,6 +67,11 @@ final class ChangePlan
             $slug = strtolower(trim($action));
             if (in_array($slug, ['api', 'add-api', 'add_api'], true)) {
                 $normalized['type'] = $currentType === 'api' ? 'api' : 'combined';
+            } elseif (in_array($slug, ['reverb', 'add-reverb', 'add_reverb'], true)) {
+                $normalized['reverb'] = 'reverb';
+            } elseif (in_array($slug, ['live-inbox', 'live_inbox'], true)) {
+                $normalized['reverb'] = 'reverb';
+                $normalized['notifications'] = 'live-inbox';
             } else {
                 throw new RuntimeException("Unsupported feature change '$action'.");
             }
@@ -142,11 +147,19 @@ final class ChangePlan
             'host' => $normalized['host'] ?? $stack['host'],
             'language' => $stack['language'],
             'type' => $normalized['type'] ?? $currentType,
-            'server' => $stack['server'],
-            'database' => $stack['database'],
+            'server' => $stack['server'] ?? 'swoole',
+            'database' => $stack['database'] ?? 'pgsql',
         ];
+        foreach (['reverb', 'notifications', 'redis', 'queue'] as $optKey) {
+            if (array_key_exists($optKey, $normalized)) {
+                $mergedStack[$optKey] = $normalized[$optKey];
+            } elseif (array_key_exists($optKey, $stack)) {
+                $mergedStack[$optKey] = $stack[$optKey];
+            }
+        }
+        $allowedKeys = ['name', 'host', 'language', 'type', 'server', 'database', 'reverb', 'notifications', 'redis', 'queue'];
         foreach ($normalized as $key => $value) {
-            if (!array_key_exists($key, $mergedStack)) {
+            if (!in_array($key, $allowedKeys, true)) {
                 throw new RuntimeException("Unsupported setting '$key'. Review the available PHP defaults.");
             }
         }
@@ -173,9 +186,14 @@ final class ChangePlan
             ];
         }
 
-        if ($currentType !== 'web' || $mergedStack['type'] !== 'combined') {
+        $addApi = $currentType === 'web' && $mergedStack['type'] === 'combined';
+        $currentReverb = ($stack['reverb'] ?? 'off') === 'reverb';
+        $targetReverb = ($targetPlan['groups']['Stack']['reverb'] ?? 'off') === 'reverb';
+        $addReverb = !$currentReverb && $targetReverb;
+
+        if ((!$addApi && !$addReverb) || ($currentType !== $mergedStack['type'] && !$addApi)) {
             throw new RuntimeException(
-                "In-place feature changes currently support adding an API to a web project ($currentType -> {$mergedStack['type']} is not supported in place)."
+                "In-place feature changes currently support adding an API or Reverb to a PHP project ($currentType -> {$mergedStack['type']} is not supported in place)."
             );
         }
 
@@ -184,66 +202,125 @@ final class ChangePlan
         $filesUpdate = [];
         $filesMerge = [];
         $conflicts = [];
+        $depsAdd = [];
+        $migrations = [];
+        $restarts = ['app (octane:reload)', 'worker', 'scheduler'];
+        $verification = ['make quality', 'make test', 'make test-integration'];
 
-        // 1. Additive API layer files
-        $apiBase = rtrim($assetsDir, '/').'/templates/api';
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($apiBase, FilesystemIterator::SKIP_DOTS));
-        $apiPaths = [];
-        foreach ($iterator as $item) {
-            $rel = substr($item->getPathname(), strlen($apiBase) + 1);
-            $apiPaths[$rel] = (string) file_get_contents($item->getPathname());
-        }
-        ksort($apiPaths);
-        foreach ($apiPaths as $rel => $content) {
-            $full = $dir.'/'.$rel;
-            if (!is_file($full)) {
-                $filesCreate[] = ['path' => $rel, 'content' => $content];
-            } elseif ((string) file_get_contents($full) !== $content) {
-                $conflicts[] = [
-                    'path' => $rel,
-                    'reason' => "File '$rel' already exists locally with different content.",
-                    'needed' => 'Review or remove the conflicting local file before adding the starter API layer.',
-                ];
+        if ($addApi) {
+            $depsAdd['laravel/sanctum'] = '^4.0';
+            $depsAdd['dedoc/scramble'] = '^0.13';
+            $migrations[] = '2026_01_01_000003_create_api_tokens';
+            $verification[] = 'make test-api';
+
+            $apiBase = rtrim($assetsDir, '/').'/templates/api';
+            $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($apiBase, FilesystemIterator::SKIP_DOTS));
+            $apiPaths = [];
+            foreach ($iterator as $item) {
+                $rel = substr($item->getPathname(), strlen($apiBase) + 1);
+                $apiPaths[$rel] = (string) file_get_contents($item->getPathname());
+            }
+            ksort($apiPaths);
+            foreach ($apiPaths as $rel => $content) {
+                $full = $dir.'/'.$rel;
+                if (!is_file($full)) {
+                    $filesCreate[] = ['path' => $rel, 'content' => $content];
+                } elseif ((string) file_get_contents($full) !== $content) {
+                    $conflicts[] = [
+                        'path' => $rel,
+                        'reason' => "File '$rel' already exists locally with different content.",
+                        'needed' => 'Review or remove the conflicting local file before adding the starter API layer.',
+                    ];
+                }
+            }
+
+            $bootOutcome = self::planBootstrapApp($dir, $record, $baseline, $addReverb);
+            self::collectOutcome('bootstrap/app.php', $bootOutcome, $filesUpdate, $filesMerge, $conflicts);
+
+            $userOutcome = self::planUserModel($dir, $record, $baseline);
+            self::collectOutcome('app/Models/User.php', $userOutcome, $filesUpdate, $filesMerge, $conflicts);
+
+            foreach (['resources/js/components/app-header.tsx', 'resources/js/components/app-sidebar.tsx'] as $navRel) {
+                $navFull = $dir.'/'.$navRel;
+                if (!is_file($navFull)) {
+                    continue;
+                }
+                $navContent = (string) file_get_contents($navFull);
+                if (!str_contains($navContent, 'https://laravel.com/docs/starter-kits#react')) {
+                    continue;
+                }
+                $navUpdated = preg_replace(
+                    "/title:\s*'Documentation',\s*\n(\s*)href:\s*'https:\/\/laravel\.com\/docs\/starter-kits#react',/",
+                    "title: 'API Docs',\n$1href: '/docs/api',",
+                    $navContent,
+                    1
+                );
+                if (is_string($navUpdated) && $navUpdated !== $navContent) {
+                    $filesUpdate[] = ['path' => $navRel, 'content' => $navUpdated];
+                }
             }
         }
 
-        // 2. bootstrap/app.php
-        $bootOutcome = self::planBootstrapApp($dir, $record, $baseline);
-        self::collectOutcome('bootstrap/app.php', $bootOutcome, $filesUpdate, $filesMerge, $conflicts);
+        if ($addReverb) {
+            $depsAdd['laravel/reverb'] = '^1.0';
+            $restarts[] = 'reverb';
+            $verification[] = 'make test-reverb';
 
-        // 3. app/Models/User.php
-        $userOutcome = self::planUserModel($dir, $record, $baseline);
-        self::collectOutcome('app/Models/User.php', $userOutcome, $filesUpdate, $filesMerge, $conflicts);
+            $revBase = rtrim($assetsDir, '/').'/templates/reverb';
+            if (is_dir($revBase)) {
+                $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($revBase, FilesystemIterator::SKIP_DOTS));
+                $revPaths = [];
+                foreach ($iterator as $item) {
+                    $rel = substr($item->getPathname(), strlen($revBase) + 1);
+                    $revPaths[$rel] = (string) file_get_contents($item->getPathname());
+                }
+                ksort($revPaths);
+                foreach ($revPaths as $rel => $content) {
+                    $full = $dir.'/'.$rel;
+                    if (!is_file($full)) {
+                        $filesCreate[] = ['path' => $rel, 'content' => $content];
+                    }
+                }
+            }
 
-        // 4. Stock React starter-kit Documentation links -> /docs/api (only if untouched from stock URL)
-        foreach (['resources/js/components/app-header.tsx', 'resources/js/components/app-sidebar.tsx'] as $navRel) {
-            $navFull = $dir.'/'.$navRel;
-            if (!is_file($navFull)) {
-                continue;
+            if (!$addApi) {
+                $bootOutcome = self::planBootstrapAppChannels($dir, $record, $baseline);
+                self::collectOutcome('bootstrap/app.php', $bootOutcome, $filesUpdate, $filesMerge, $conflicts);
             }
-            $navContent = (string) file_get_contents($navFull);
-            if (!str_contains($navContent, 'https://laravel.com/docs/starter-kits#react')) {
-                continue;
+
+            if (is_file($dir.'/compose.yaml')) {
+                $compose = (string) file_get_contents($dir.'/compose.yaml');
+                if (!str_contains($compose, "\n  reverb:") && str_contains($compose, "\nvolumes:\n")) {
+                    $reverbBlock = "\n  reverb:\n    <<: *background\n    networks:\n      private: {}\n      edge:\n        aliases: [\"\${COMPOSE_PROJECT_NAME:?}-reverb\"]\n    command: [\"php\", \"artisan\", \"reverb:start\", \"--host=0.0.0.0\", \"--port=8080\"]\n";
+                    $composeUpdated = str_replace("\nvolumes:\n", $reverbBlock."\nvolumes:\n", $compose);
+                    $filesUpdate[] = ['path' => 'compose.yaml', 'content' => $composeUpdated];
+                }
             }
-            $navUpdated = preg_replace(
-                "/title:\s*'Documentation',\s*\n(\s*)href:\s*'https:\/\/laravel\.com\/docs\/starter-kits#react',/",
-                "title: 'API Docs',\n$1href: '/docs/api',",
-                $navContent,
-                1
-            );
-            if (is_string($navUpdated) && $navUpdated !== $navContent) {
-                $filesUpdate[] = ['path' => $navRel, 'content' => $navUpdated];
+
+            $inboxTemplate = rtrim($assetsDir, '/').'/templates/php/app/Notifications/InboxMessage.php';
+            if (is_file($dir.'/app/Notifications/InboxMessage.php') && is_file($inboxTemplate)) {
+                $currentInbox = (string) file_get_contents($dir.'/app/Notifications/InboxMessage.php');
+                if (!str_contains($currentInbox, 'ShouldBroadcast')) {
+                    $filesUpdate[] = ['path' => 'app/Notifications/InboxMessage.php', 'content' => (string) file_get_contents($inboxTemplate)];
+                }
             }
         }
 
-        $preserved = array_values(array_diff(
-            $inspection['files']['modified'],
-            ['bootstrap/app.php', 'app/Models/User.php']
-        ));
+        if ($mergedStack['type'] !== 'api' && !in_array('make test-browser', $verification, true)) {
+            $verification[] = 'make test-browser';
+        }
+
+        $actionName = $addApi && $addReverb ? 'add-api-reverb' : ($addReverb ? 'add-reverb' : 'add-api');
+        $touchedPaths = array_merge(
+            array_column($filesCreate, 'path'),
+            array_column($filesUpdate, 'path'),
+            array_column($filesMerge, 'path')
+        );
+        $preserved = array_values(array_diff($inspection['files']['modified'], $touchedPaths));
 
         $preview = [
             'kind' => 'in_place',
-            'action' => 'add-api',
+            'action' => $actionName,
             'has_changes' => true,
             'requires_migration_plan' => false,
             'can_apply_in_place' => $conflicts === [],
@@ -251,7 +328,7 @@ final class ChangePlan
             'groups_before' => $record['groups'],
             'groups_after' => $targetPlan['groups'],
             'dependencies' => [
-                'add' => ['laravel/sanctum' => '^4.0', 'dedoc/scramble' => '^0.13'],
+                'add' => $depsAdd,
                 'remove' => [],
             ],
             'files' => [
@@ -260,12 +337,12 @@ final class ChangePlan
                 'merge' => array_column($filesMerge, 'path'),
                 'preserved' => $preserved,
             ],
-            'migrations' => ['2026_01_01_000003_create_api_tokens'],
+            'migrations' => $migrations,
             'services' => [
-                'Preserve existing PostgreSQL data, worker, scheduler, Caddy hostname and .env secrets',
+                'Preserve existing database data, worker, scheduler, Caddy hostname and .env secrets',
             ],
-            'restarts' => ['app (octane:reload)', 'worker', 'scheduler'],
-            'verification' => ['make quality', 'make test', 'make test-integration', 'make test-api', 'make test-browser'],
+            'restarts' => $restarts,
+            'verification' => $verification,
             'conflicts' => $conflicts,
             'operations' => [
                 'create' => $filesCreate,
@@ -277,7 +354,7 @@ final class ChangePlan
         $preview['approval'] = $conflicts === []
             ? hash('sha256', json_encode([
                 'target' => $dir,
-                'action' => 'add-api',
+                'action' => $actionName,
                 'groups_after' => $targetPlan['groups'],
                 'files' => $preview['files'],
                 'dependencies' => $preview['dependencies'],
@@ -314,7 +391,7 @@ final class ChangePlan
 
         $branch = null;
         if (empty($options['no_branch']) && self::isGitRepo($dir)) {
-            $branch = self::checkoutReviewBranch($dir, 'starter/add-api');
+            $branch = self::checkoutReviewBranch($dir, 'starter/'.($preview['action'] ?? 'add-api'));
         }
 
         foreach ($preview['operations']['create'] as $item) {
@@ -326,6 +403,9 @@ final class ChangePlan
         }
         foreach (array_merge($preview['operations']['update'], $preview['operations']['merge']) as $item) {
             self::write($dir.'/'.$item['path'], $item['content']);
+        }
+        if (isset($preview['dependencies']['add']['laravel/reverb'])) {
+            self::ensureReverbEnv($dir);
         }
 
         $addedPackages = [];
@@ -388,13 +468,18 @@ final class ChangePlan
         ksort($record['managed']);
 
         $history = is_array($record['history'] ?? null) ? $record['history'] : [];
+        $summary = match ($preview['action'] ?? 'add-api') {
+            'add-reverb' => 'Added Laravel Reverb WebSocket server and broadcasting',
+            'add-api-reverb' => 'Added Sanctum API (/api/v1), Scramble docs, and Laravel Reverb',
+            default => 'Added Sanctum API (/api/v1) and Scramble documentation',
+        };
         $history[] = [
             'at' => gmdate('c'),
-            'action' => (string) ($preview['action'] ?? 'change'),
+            'action' => (string) ($preview['action'] ?? 'add-api'),
             'from' => ['type' => $preview['groups_before']['Stack']['type'] ?? 'web'],
             'to' => ['type' => $preview['groups_after']['Stack']['type'] ?? 'combined'],
             'branch' => $branch,
-            'summary' => 'Added Sanctum API (/api/v1) and Scramble documentation',
+            'summary' => $summary,
         ];
         $record['history'] = $history;
 
@@ -438,7 +523,7 @@ final class ChangePlan
         return is_array($data['files'] ?? null) ? $data['files'] : [];
     }
 
-    private static function planBootstrapApp(string $dir, array $record, array $baseline): array
+    private static function planBootstrapApp(string $dir, array $record, array $baseline, bool $withChannels = false): array
     {
         $rel = 'bootstrap/app.php';
         $full = $dir.'/'.$rel;
@@ -446,7 +531,7 @@ final class ChangePlan
             return ['status' => 'conflict', 'reason' => "Missing $rel.", 'needed' => "Register api: __DIR__.'/../routes/api.php' in ->withRouting()."];
         }
         $current = (string) file_get_contents($full);
-        if (str_contains($current, "routes/api.php")) {
+        if (str_contains($current, "routes/api.php") && (!$withChannels || str_contains($current, "routes/channels.php"))) {
             return ['status' => 'unchanged'];
         }
         $unmodified = isset($record['managed'][$rel]) && hash('sha256', $current) === $record['managed'][$rel];
@@ -467,16 +552,23 @@ final class ChangePlan
                 'needed' => "Add `api: __DIR__.'/../routes/api.php',` inside routing configuration.",
             ];
         }
-        if (preg_match('/->withRouting\s*\([^)]*\bapi\s*:/s', $current)) {
-            return [
-                'status' => 'conflict',
-                'reason' => "$rel already defines a custom `api:` route entry.",
-                'needed' => "Point `api:` to `__DIR__.'/../routes/api.php'` or merge routes manually.",
-            ];
+        $insert = '';
+        if (!str_contains($current, "routes/api.php")) {
+            if (preg_match('/->withRouting\s*\([^)]*\bapi\s*:/s', $current)) {
+                return [
+                    'status' => 'conflict',
+                    'reason' => "$rel already defines a custom `api:` route entry.",
+                    'needed' => "Point `api:` to `__DIR__.'/../routes/api.php'` or merge routes manually.",
+                ];
+            }
+            $insert .= "\n        api: __DIR__.'/../routes/api.php',";
+        }
+        if ($withChannels && !str_contains($current, "routes/channels.php")) {
+            $insert .= "\n        channels: __DIR__.'/../routes/channels.php',";
         }
         $updated = (string) preg_replace(
             '/->withRouting\s*\(/',
-            "->withRouting(\n        api: __DIR__.'/../routes/api.php',",
+            "->withRouting($insert",
             $current,
             1
         );
@@ -484,6 +576,72 @@ final class ChangePlan
             'status' => $unmodified ? 'update' : 'merge',
             'content' => $updated,
         ];
+    }
+
+    private static function planBootstrapAppChannels(string $dir, array $record, array $baseline): array
+    {
+        $rel = 'bootstrap/app.php';
+        $full = $dir.'/'.$rel;
+        if (!is_file($full)) {
+            return ['status' => 'conflict', 'reason' => "Missing $rel.", 'needed' => "Register channels: __DIR__.'/../routes/channels.php' in ->withRouting()."];
+        }
+        $current = (string) file_get_contents($full);
+        if (str_contains($current, "routes/channels.php")) {
+            return ['status' => 'unchanged'];
+        }
+        $unmodified = isset($record['managed'][$rel]) && hash('sha256', $current) === $record['managed'][$rel];
+        $hasBaseline = isset($baseline[$rel]);
+        if (!$unmodified && !$hasBaseline && !preg_match('/->withRouting\s*\(/', $current)) {
+            return [
+                'status' => 'conflict',
+                'reason' => "$rel was edited locally without a saved text baseline.",
+                'needed' => "Add `channels: __DIR__.'/../routes/channels.php',` inside `->withRouting(...)`.",
+            ];
+        }
+        $updated = (string) preg_replace(
+            '/->withRouting\s*\(/',
+            "->withRouting(\n        channels: __DIR__.'/../routes/channels.php',",
+            $current,
+            1
+        );
+        return ['status' => $unmodified ? 'update' : 'merge', 'content' => $updated];
+    }
+
+    private static function ensureReverbEnv(string $dir): void
+    {
+        $examplePath = $dir.'/.env.example';
+        $envPath = $dir.'/.env';
+        $appId = (string) random_int(100000, 999999);
+        $appKey = bin2hex(random_bytes(16));
+        $appSecret = bin2hex(random_bytes(24));
+        $defaults = [
+            'BROADCAST_CONNECTION' => 'reverb',
+            'REVERB_APP_ID' => $appId,
+            'REVERB_APP_KEY' => $appKey,
+            'REVERB_APP_SECRET' => $appSecret,
+            'REVERB_HOST' => 'reverb',
+            'REVERB_PORT' => '8080',
+            'REVERB_SCHEME' => 'http',
+            'REVERB_SERVER_HOST' => '0.0.0.0',
+            'REVERB_SERVER_PORT' => '8080',
+            'VITE_REVERB_APP_KEY' => '"${REVERB_APP_KEY}"',
+            'VITE_REVERB_HOST' => '"${STARTER_HOST}"',
+            'VITE_REVERB_PORT' => '443',
+            'VITE_REVERB_SCHEME' => 'https',
+        ];
+        foreach ([$examplePath => true, $envPath => false] as $file => $redactSecrets) {
+            if (!is_file($file)) {
+                continue;
+            }
+            $raw = (string) file_get_contents($file);
+            foreach ($defaults as $k => $v) {
+                $val = ($redactSecrets && in_array($k, ['REVERB_APP_ID', 'REVERB_APP_KEY', 'REVERB_APP_SECRET'], true)) ? '' : $v;
+                if (!preg_match('/^'.preg_quote($k, '/').'=/m', $raw)) {
+                    $raw = rtrim($raw, "\n")."\n$k=$val\n";
+                }
+            }
+            self::write($file, $raw);
+        }
     }
 
     private static function planUserModel(string $dir, array $record, array $baseline): array

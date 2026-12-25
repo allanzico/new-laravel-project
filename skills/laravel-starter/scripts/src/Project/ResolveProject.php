@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/Presets.php';
+require_once dirname(__DIR__, 2).'/config/compatibility.php';
 
 final class ResolveProject
 {
@@ -19,8 +20,17 @@ final class ResolveProject
         return $best ?? throw new RuntimeException('No stable Laravel release available. Retry when Packagist is reachable.');
     }
 
-    public static function latest(): string
+    public static function latest(string $language = 'php'): string
     {
+        if ($language === 'go') {
+            return '0.5.0';
+        }
+        if ($language === 'rust') {
+            $body = @file_get_contents('https://crates.io/api/v1/crates/laravel-rust', false,
+                stream_context_create(['http'=>['timeout'=>10, 'user_agent'=>'laravel-starter/'.self::VERSION]]));
+            $max = json_decode($body ?: '{}', true)['crate']['max_stable_version'] ?? null;
+            return is_string($max) && preg_match('/^\d+\.\d+\.\d+$/', $max) ? $max : '0.5.0';
+        }
         $body = @file_get_contents('https://repo.packagist.org/p2/laravel/framework.json', false,
             stream_context_create(['http'=>['timeout'=>15, 'user_agent'=>'laravel-starter/'.self::VERSION]]));
         $packages = json_decode($body ?: '{}', true)['packages']['laravel/framework'] ?? [];
@@ -29,11 +39,7 @@ final class ResolveProject
 
     public static function validateStackChoices(array $choices): void
     {
-        $type = $choices['type'] ?? 'web';
-        if (!in_array($type, ['web', 'api', 'combined'], true)) {
-            throw new RuntimeException('Choose project type web, api or combined.');
-        }
-        $allowed = ['language' => 'php', 'type' => $type, 'server' => 'swoole', 'database' => 'pgsql'];
+        $compatInput = [];
         foreach ($choices as $key => $value) {
             if ($key === 'draft_mode') {
                 if (!in_array($value, ['auto', 'manual', 'never'], true)) {
@@ -47,10 +53,9 @@ final class ResolveProject
                 }
                 continue;
             }
-            if (!isset($allowed[$key]) || $allowed[$key] !== $value) {
-                throw new RuntimeException("Unsupported setting '$key'. Review the available PHP defaults.");
-            }
+            $compatInput[$key] = $value;
         }
+        Compatibility::resolve($compatInput);
     }
 
     public static function review(array $input, string $target, string $version, bool $checkLocalPath = true, ?string $stateDir = null): array
@@ -70,36 +75,85 @@ final class ResolveProject
         if (!is_string($host) || !preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.localhost$/D', $host)) {
             throw new RuntimeException('Use a local host like inventory.localhost.');
         }
-        $type = $input['type'] ?? 'web';
-        if (!in_array($type, ['web', 'api', 'combined'], true)) {
-            throw new RuntimeException('Choose project type web, api or combined.');
-        }
-        $web = $type !== 'api';
-        $api = $type !== 'web';
-        $stack = ['name'=>$name, 'host'=>$host, 'language'=>'php', 'type'=>$type, 'server'=>'swoole', 'database'=>'pgsql'];
-        $metaInputKeys = ['draft_mode', 'recovery_mode'];
-        foreach ($input as $key=>$value) {
-            if (in_array($key, $metaInputKeys, true)) {
+
+        $compatInput = [];
+        foreach ($input as $key => $value) {
+            if (in_array($key, ['name', 'host'], true)) {
+                continue;
+            }
+            if (in_array($key, ['draft_mode', 'recovery_mode'], true)) {
                 self::validateStackChoices([$key => $value]);
                 continue;
             }
-            if (!isset($stack[$key]) || $stack[$key] !== $value) {
-                throw new RuntimeException("Unsupported setting '$key'. Review the available PHP defaults.");
-            }
+            $compatInput[$key] = $value;
         }
+        $resolved = Compatibility::resolve($compatInput);
+        $language = $resolved['language'];
+        $type = $resolved['type'];
+        $web = $type !== 'api';
+        $api = $type !== 'web';
+        $reverb = $resolved['reverb'] === 'reverb';
+
         if ($checkLocalPath && (is_link($target) || (file_exists($target) &&
             (!is_dir($target) || scandir($target) !== ['.', '..'])))) {
             throw new RuntimeException('Choose an empty workspace. Existing files are protected.');
         }
+
+        $stack = ['name' => $name, 'host' => $host, 'language' => $language, 'type' => $type];
+        if ($language === 'php') {
+            $stack['server'] = $resolved['server'];
+            $stack['database'] = $resolved['database'];
+            if ($reverb) {
+                $stack['reverb'] = 'reverb';
+            }
+            if ($resolved['notifications'] !== 'inbox') {
+                $stack['notifications'] = $resolved['notifications'];
+            }
+            if ($resolved['redis']) {
+                $stack['redis'] = true;
+            }
+            if ($resolved['queue'] !== 'database') {
+                $stack['queue'] = $resolved['queue'];
+            }
+            $stack['runtime'] = 'Octane';
+        } else {
+            $stack['database'] = $resolved['database'];
+            if ($reverb) {
+                $stack['reverb'] = 'reverb';
+            }
+        }
+        if ($web) {
+            $stack['frontend'] = 'React + Inertia, Tailwind and shadcn/ui';
+        }
+        if ($api) {
+            $stack['api'] = $language === 'php' ? '/api/v1, Scramble' : '/api/v1';
+        }
+
+        $dbLabel = match ($resolved['database']) {
+            'mysql' => 'MySQL',
+            'mongodb' => 'MongoDB',
+            default => 'database',
+        };
+        if ($language === 'php') {
+            $features = ($web ? 'Fortify invitations, admin MFA, '.$dbLabel.' sessions. ' : '')
+                .($api ? 'Sanctum tokens. ' : '')
+                .($reverb ? ($resolved['notifications'] === 'live-inbox' ? 'Reverb WebSockets (live inbox). ' : 'Reverb WebSockets. ') : '')
+                .'Audit history, private S3 files (SeaweedFS), inbox and Mailpit, '
+                .($resolved['redis'] ? 'Redis' : $dbLabel).' cache, '
+                .($resolved['queue'] === 'horizon' ? 'Horizon' : 'worker').' and scheduler.';
+            $quality = 'Pest, Pint, Larastan'.($web ? ', Playwright and TypeScript' : '').($api ? ', HTTPS API tests' : '').($reverb ? ', Reverb WebSocket test' : '');
+        } else {
+            $features = 'Native '.ucfirst($language).' server, '.$resolved['database'].' storage, private S3 files (SeaweedFS), Mailpit, worker and scheduler'
+                .($reverb ? ', Reverb WebSockets' : '').'.';
+            $quality = ($language === 'go' ? 'go test, go vet' : 'cargo test, clippy').($web ? ', TypeScript' : '');
+        }
+
         $plan = [
             'template'=>self::VERSION, 'target'=>$target, 'laravel'=>self::stable([$version]),
             'groups'=>[
-                'Stack'=>$stack + ['runtime'=>'Octane'] + ($web ? ['frontend'=>'React + Inertia, Tailwind and shadcn/ui'] : [])
-                    + ($api ? ['api'=>'/api/v1, Scramble'] : []),
-                'Features'=>['local'=>($web ? 'Fortify invitations, admin MFA, database sessions. ' : '')
-                    .($api ? 'Sanctum tokens. ' : '').'Audit history, private S3 files (SeaweedFS), inbox and Mailpit, database cache, worker and scheduler.'],
-                'Quality'=>['local'=>'Pest, Pint, Larastan'.($web ? ', Playwright and TypeScript' : '').($api ? ', HTTPS API tests' : ''),
-                    'planned'=>'Trivy in GitHub Actions'],
+                'Stack'=>$stack,
+                'Features'=>['local'=>$features],
+                'Quality'=>['local'=>$quality, 'planned'=>'Trivy in GitHub Actions'],
                 'Deploy'=>['local'=>'Docker Compose and Caddy', 'planned'=>'Manual blue-green releases on a shared server'],
                 'Operations'=>['local'=>'Local data only', 'planned'=>'Daily encrypted R2 backups, monthly restores, monitoring and email alerts'],
             ],

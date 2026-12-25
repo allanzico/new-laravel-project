@@ -7,8 +7,8 @@ use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * @property int $id
- * @property int $user_id
+ * @property int|string $id
+ * @property int|string $user_id
  * @property string $key
  * @property string $name
  * @property int $bytes

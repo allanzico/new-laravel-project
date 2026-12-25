@@ -24,7 +24,7 @@ test('Installed package can validate plain requests from an unrelated directory'
         check(is_executable($launch), 'Missing installed launcher');
         check(is_file($skill.'/references/setup.md'), 'Missing setup notes');
         $command = 'cd '.escapeshellarg($dir).' && '.escapeshellarg($launch).' validate . ';
-        exec($command.escapeshellarg('{"name":"inventory","database":"mysql"}').' 2>&1', $out, $status);
+        exec($command.escapeshellarg('{"name":"inventory","database":"sqlite"}').' 2>&1', $out, $status);
         check($status !== 0 && str_contains(implode(' ',$out),'database'),'Unvalidated alternative');
         exec($command.escapeshellarg('{"name":"inventory"}').' 2>&1', $lines, $code);
         check($code === 0, implode(' ', $lines));

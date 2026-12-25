@@ -27,7 +27,7 @@ try {
             echo "{\"valid\":true}\n";
             exit;
         }
-        $plan = ResolveProject::review($input, $target, ResolveProject::latest(), false);
+        $plan = ResolveProject::review($input, $target, ResolveProject::latest((string) ($input['language'] ?? 'php')), false);
         if ($action === 'review') {
             Drafts::save($input, $target, [
                 'draft_mode' => $input['draft_mode'] ?? Drafts::MODE_AUTO,

@@ -3,7 +3,10 @@ declare(strict_types=1);
 
 final class Presets
 {
-    private const REUSABLE_KEYS = ['language', 'type', 'server', 'database', 'draft_mode', 'recovery_mode'];
+    private const REUSABLE_KEYS = [
+        'language', 'type', 'server', 'database', 'redis', 'queue', 'sessions',
+        'reverb', 'notifications', 'draft_mode', 'recovery_mode',
+    ];
     private const EXCLUDED_KEYS = [
         'name', 'host', 'target', 'laravel', 'beta', 'approval', 'preset',
         'APP_KEY', 'DB_PASSWORD', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',

@@ -10,12 +10,14 @@ test('M10 Go and Rust select single official CLI flag, exclude PHP runtime/Octan
     foreach (['go', 'rust'] as $lang) {
         $flags = Language::cliFlags($lang, 'inventory', ['database' => 'pgsql', 'type' => 'web']);
         check(in_array('--'.$lang, $flags, true), "Missing --$lang flag");
-        check(!in_array('--php', $flags, true) && !in_array('--react', $flags, true) && !in_array('--pest', $flags, true), "PHP flags leaked into $lang");
+        check(!in_array('--php', $flags, true) && !in_array('--react', $flags, true) && !in_array('--pest', $flags, true) && !in_array('--database=pgsql', $flags, true), "PHP flags leaked into $lang");
 
         $dockerfile = file_get_contents($skill."/assets/templates/$lang/docker/Dockerfile");
         $compose = file_get_contents($skill."/assets/templates/$lang/compose.yaml");
         check(!str_contains(strtolower($dockerfile.$compose), 'octane') && !str_contains(strtolower($dockerfile.$compose), 'horizon') && !str_contains(strtolower($dockerfile.$compose), 'php'), "$lang template must exclude PHP/Octane/Horizon");
     }
+    $mongoFlags = Language::cliFlags('php', 'inventory', ['database' => 'mongodb', 'type' => 'web']);
+    check(in_array('--database=pgsql', $mongoFlags, true), 'MongoDB PHP setup should scaffold base Laravel with --database=pgsql');
 
     // Switching a draft from PHP+Horizon+MongoDB to Go preserves compatible choices and drops PHP-only ones.
     $revalidated = Language::revalidateDraft([

@@ -63,15 +63,17 @@ final class Language
         if (!in_array($language, self::SUPPORTED, true)) {
             throw new RuntimeException("Unsupported language '$language'.");
         }
-        $db = (string) ($choices['database'] ?? 'pgsql');
-        $type = (string) ($choices['type'] ?? 'web');
-        $flags = ['new', $appName, '--'.$language, '--database='.$db, '--no-node', '--no-boost'];
+        if ($language !== 'php') {
+            return ['new', $appName, '--'.$language];
+        }
 
-        if ($language === 'php') {
-            $flags[] = ($choices['test_runner'] ?? 'pest') === 'phpunit' ? '--phpunit' : '--pest';
-            if ($type !== 'api' && ($choices['frontend'] ?? 'react') === 'react') {
-                $flags[] = '--react';
-            }
+        $db = (string) ($choices['database'] ?? 'pgsql');
+        $cliDb = $db === 'mongodb' ? 'pgsql' : $db;
+        $type = (string) ($choices['type'] ?? 'web');
+        $flags = ['new', $appName, '--php', '--database='.$cliDb, '--no-node', '--no-boost'];
+        $flags[] = ($choices['test_runner'] ?? 'pest') === 'phpunit' ? '--phpunit' : '--pest';
+        if ($type !== 'api' && stripos((string) ($choices['frontend'] ?? 'react'), 'react') !== false) {
+            $flags[] = '--react';
         }
 
         return $flags;

@@ -5,6 +5,7 @@
 .starter
 vendor
 node_modules
+target
 test-results
 playwright-report
 storage/logs/*

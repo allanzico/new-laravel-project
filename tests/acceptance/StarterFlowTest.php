@@ -415,3 +415,48 @@ test('Add an API updates stock starter-kit Documentation links to /docs/api whil
         check(str_contains($sidebar, 'https://custom.example.test/docs'), 'Custom sidebar link changed');
     });
 });
+
+test('Live Reverb review, configuration, and in-place add-reverb preview/apply work end to end', function () use ($skill) {
+    scratch(function ($dir) use ($skill) {
+        $project = $dir.'/liveapp';
+        mkdir($project);
+        $plan = ResolveProject::review(['name' => 'liveapp', 'notifications' => 'live-inbox'], $project, '13.49.0');
+        check(($plan['groups']['Stack']['reverb'] ?? '') === 'reverb', 'live-inbox must enable reverb in Stack');
+
+        scaffold($project);
+        file_put_contents($project.'/composer.lock', json_encode(['packages' => array_merge(
+            json_decode(file_get_contents($project.'/composer.lock'), true)['packages'],
+            [['name' => 'laravel/reverb', 'version' => 'v1.15.0']]
+        )]));
+        mkdir($project.'/bootstrap', 0755, true);
+        file_put_contents($project.'/bootstrap/app.php', "<?php\nreturn Application::configure()->withRouting(\n    web: __DIR__.'/../routes/web.php',\n)->create();\n");
+        GenerateProject::configure($project, $plan, $skill.'/assets');
+        check(is_file($project.'/routes/channels.php') && is_file($project.'/scripts/test-reverb.php'), 'Missing Reverb files');
+        check(str_contains(file_get_contents($project.'/compose.yaml'), 'reverb:'), 'Missing reverb service in compose.yaml');
+        $env = parse_ini_file($project.'/.env', false, INI_SCANNER_RAW);
+        check(($env['BROADCAST_CONNECTION'] ?? '') === 'reverb' && !empty($env['REVERB_APP_KEY']), 'Missing Reverb .env keys');
+    });
+
+    scratch(function ($dir) use ($skill) {
+        $project = $dir.'/webapp';
+        mkdir($project);
+        $plan = ResolveProject::review(['name' => 'webapp', 'type' => 'web'], $project, '13.49.0');
+        scaffoldWebApp($project);
+        GenerateProject::configure($project, $plan, $skill.'/assets');
+        GenerateProject::seal($project);
+
+        $preview = ChangePlan::preview($project, ['feature' => 'reverb'], $skill.'/assets');
+        check($preview['has_changes'] === true && $preview['action'] === 'add-reverb', 'Expected add-reverb preview');
+        check(isset($preview['dependencies']['add']['laravel/reverb']), 'Missing laravel/reverb dependency');
+        check(in_array('scripts/test-reverb.php', $preview['files']['create'], true), 'Missing test-reverb.php');
+
+        $applied = ChangePlan::apply($project, ['feature' => 'reverb'], $preview['approval'], $skill.'/assets', [
+            'no_branch' => true,
+            'install_packages' => static fn () => ['laravel/reverb' => 'v1.15.0'],
+            'verify' => static fn () => true,
+        ]);
+        check($applied['record_updated'] === true, 'Reverb apply did not record update');
+        $repeat = ChangePlan::preview($project, ['feature' => 'reverb'], $skill.'/assets');
+        check($repeat['has_changes'] === false, 'Repeat add-reverb preview should be empty');
+    });
+});

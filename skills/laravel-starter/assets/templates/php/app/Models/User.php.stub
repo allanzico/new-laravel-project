@@ -10,7 +10,7 @@ use Illuminate\Notifications\Notifiable;
 @@IMPORTS@@
 
 /**
- * @property int $id
+ * @property int|string $id
  * @property string $email
  * @property string $name
  * @property string $password

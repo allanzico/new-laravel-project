@@ -9,8 +9,10 @@ $app = require __DIR__.'/../bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
 $id = (string) getenv('STARTER_LOCAL_ID');
+$record = json_decode((string) @file_get_contents(__DIR__.'/../boilerplate.json'), true);
+$expectedDb = (string) ($record['groups']['Stack']['database'] ?? 'pgsql');
 $guard = require __DIR__.'/check-local.php';
-$guard($app->environment(), config('database.default'), config('database.connections.pgsql'), $id);
+$guard($app->environment(), config('database.default'), (array) config('database.connections.'.config('database.default')), $id, $expectedDb);
 
 // Only initialize the isolated Docker service. Never create a hosted bucket here.
 if (config('filesystems.default') !== 's3' || config('filesystems.disks.s3.endpoint') !== 'http://s3:9000' || config('filesystems.disks.s3.bucket') !== $id) {

@@ -31,10 +31,10 @@ test('Reject unsafe targets, incompatible selections and stale approvals', funct
     $review = fn($input)=>ResolveProject::review($input, $dir, '13.49.0');
     fails(fn()=>$review(['name'=>'../outside']), 'name');
     fails(fn()=>$review(['host'=>'a.localhost;bad']), 'host');
-    fails(fn()=>$review(['server'=>'frankenphp']), 'server');
-    fails(fn()=>$review(['language'=>'go']), 'language');
+    fails(fn()=>$review(['server'=>'nginx']), 'server');
+    fails(fn()=>$review(['language'=>'python']), 'language');
     fails(fn()=>$review(['reverb'=>'yes']), 'reverb');
-    fails(fn()=>$review(['database'=>'mysql']), 'database');
+    fails(fn()=>$review(['database'=>'sqlite']), 'database');
     fails(fn()=>ResolveProject::review([], __DIR__, '13.49.0'), 'empty');
     $old = $review(['name'=>'inventory']);
     $new = ResolveProject::review(['name'=>'inventory'], $dir, '13.50.0');

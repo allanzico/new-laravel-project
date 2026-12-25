@@ -104,14 +104,40 @@ case "$action" in
         id=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)
         export COMPOSE_PROJECT_NAME="$id" STARTER_UID="$(id -u)" STARTER_GID="$(id -g)"
         compose_cmd="docker compose --env-file .env -f compose.yaml -p $id"
+        pkgs=""
+        case "$applied" in *routes/api.php*) pkgs="$pkgs laravel/sanctum dedoc/scramble" ;; esac
+        case "$applied" in *test-reverb.php*) pkgs="$pkgs laravel/reverb" ;; esac
+        [ -n "$pkgs" ] || pkgs="laravel/sanctum dedoc/scramble"
         if [ -n "$($compose_cmd ps --status running -q app 2>/dev/null || true)" ]; then
-            $compose_cmd exec -T -e COMPOSER_HOME=/tmp/composer app composer update laravel/sanctum dedoc/scramble --with-dependencies --no-interaction --no-progress
+            $compose_cmd exec -T -e COMPOSER_HOME=/tmp/composer app composer update $pkgs --with-dependencies --no-interaction --no-progress
+            case "$applied" in
+                *test-reverb.php*)
+                    $compose_cmd exec -T app php artisan install:broadcasting --reverb --without-node --no-interaction
+                    sed -i -e 's/^REVERB_HOST=.*/REVERB_HOST=reverb/' -e 's/^REVERB_PORT=.*/REVERB_PORT=8080/' -e 's/^REVERB_SCHEME=.*/REVERB_SCHEME=http/' .env
+                    if [ -f package.json ]; then
+                        docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app laravel-starter-web-generator:1.0.0 npm install --ignore-scripts --no-audit --no-fund --save-dev laravel-echo pusher-js @laravel/echo-react
+                    fi
+                    ;;
+            esac
             $compose_cmd exec -T app vendor/bin/pint --quiet --no-cache app routes database tests bootstrap/app.php
             $compose_cmd exec -T app php scripts/initialize.php
-            sh scripts/dev reload
+            if grep -q '^  reverb:' compose.yaml 2>/dev/null; then
+                sh scripts/dev up
+            else
+                sh scripts/dev reload
+            fi
         else
             $compose_cmd build app
-            $compose_cmd run --rm --no-deps -T -e COMPOSER_HOME=/tmp/composer app composer update laravel/sanctum dedoc/scramble --with-dependencies --no-interaction --no-progress
+            $compose_cmd run --rm --no-deps -T -e COMPOSER_HOME=/tmp/composer app composer update $pkgs --with-dependencies --no-interaction --no-progress
+            case "$applied" in
+                *test-reverb.php*)
+                    $compose_cmd run --rm --no-deps -T app php artisan install:broadcasting --reverb --without-node --no-interaction
+                    sed -i -e 's/^REVERB_HOST=.*/REVERB_HOST=reverb/' -e 's/^REVERB_PORT=.*/REVERB_PORT=8080/' -e 's/^REVERB_SCHEME=.*/REVERB_SCHEME=http/' .env
+                    if [ -f package.json ]; then
+                        docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app laravel-starter-web-generator:1.0.0 npm install --ignore-scripts --no-audit --no-fund --save-dev laravel-echo pusher-js @laravel/echo-react
+                    fi
+                    ;;
+            esac
             $compose_cmd run --rm --no-deps -T app vendor/bin/pint --quiet --no-cache app routes database tests bootstrap/app.php
             sh scripts/dev up
         fi
@@ -120,6 +146,7 @@ case "$action" in
         make test
         make test-integration
         if [ -f scripts/test-api.php ]; then make test-api; fi
+        if [ -f scripts/test-reverb.php ]; then make test-reverb; fi
         if [ -f scripts/browser ]; then make test-browser; fi
         if command -v php >/dev/null && php -r 'exit(PHP_VERSION_ID < 80100 ? 1 : 0);'; then
             php "$skill/scripts/change.php" record-applied "$target" "$3" "$branch"
@@ -181,10 +208,31 @@ host=$(printf '%s\n' "$response" | head -n 1)
 review=$(printf '%s\n' "$response" | tail -n 1)
 sh "$skill/scripts/doctor" preflight "$host"
 case "$review" in
-    *'"type":"api"'*) build=generator ;;
-    *) build=web-generator ;;
+    *'"language":"go"'*)
+        build=go-generator
+        image=laravel-starter-go-generator:1.0.0
+        dockerfile_dir=$skill/assets/templates/go/docker
+        dockerfile_flag="-f $dockerfile_dir/generator.Dockerfile"
+        ;;
+    *'"language":"rust"'*)
+        build=rust-generator
+        image=laravel-starter-rust-generator:1.0.0
+        dockerfile_dir=$skill/assets/templates/rust/docker
+        dockerfile_flag="-f $dockerfile_dir/generator.Dockerfile"
+        ;;
+    *'"type":"api"'*)
+        build=generator
+        image=laravel-starter-generator:1.0.0
+        dockerfile_dir=$skill/assets/templates/php/docker
+        dockerfile_flag="--target $build"
+        ;;
+    *)
+        build=web-generator
+        image=laravel-starter-web-generator:1.0.0
+        dockerfile_dir=$skill/assets/templates/php/docker
+        dockerfile_flag="--target $build"
+        ;;
 esac
-image=laravel-starter-$build:1.0.0
 recovery_mode=retry
 case "$review" in
     *'"recovery_mode":"stop"'*) recovery_mode=stop ;;
@@ -210,7 +258,7 @@ retry_safe() {
     done
 }
 
-retry_safe build_generator docker build --target "$build" -t "$image" "$skill/assets/templates/php/docker"
+retry_safe build_generator docker build $dockerfile_flag -t "$image" "$dockerfile_dir"
 stage=$(mktemp -d "${TMPDIR:-/tmp}/laravel-starter.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' INT TERM HUP

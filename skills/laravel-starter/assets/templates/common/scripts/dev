@@ -20,26 +20,58 @@ ca="$state/local-ca.crt"
 edge="$id-edge"
 app() { compose exec -T app "$@"; }
 case "${1-}" in
-    test) app vendor/bin/pest --colors=never; exit ;;
-    test-integration) app php scripts/integration.php; exit ;;
+    test)
+        if [ -f go.mod ]; then
+            docker run --rm -e GOTOOLCHAIN=auto -v laravel-starter-go-pkg:/go/pkg -v "$PWD:/app" -w /app golang:1.26-bookworm go mod download
+            docker run --rm --network "${id}_private" -e GOTOOLCHAIN=auto -v laravel-starter-go-pkg:/go/pkg -v laravel-starter-go-cache:/root/.cache/go-build -v "$PWD:/app" -w /app golang:1.26-bookworm go test ./...
+        elif [ -f Cargo.toml ]; then
+            docker run --rm -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -v laravel-starter-cargo:/usr/local/cargo/registry -v "$PWD:/app" -w /app rust:1-bookworm cargo fetch
+            docker run --rm --network "${id}_private" -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e CARGO_TARGET_DIR=/cargo-target -v laravel-starter-cargo:/usr/local/cargo/registry -v "${id}-cargo-target:/cargo-target" -v "$PWD:/app" -w /app rust:1-bookworm cargo test
+        else
+            app vendor/bin/pest --colors=never
+        fi
+        exit ;;
+    test-integration)
+        if [ -f scripts/integration.php ]; then
+            app php scripts/integration.php
+        else
+            curl --noproxy '*' --max-time 4 --resolve "$host:443:127.0.0.1" --cacert "$ca" -fsS "https://$host/up" >/dev/null
+            echo "PASS local HTTPS healthcheck for $host"
+        fi
+        exit ;;
     test-api)
         [ -f scripts/test-api.php ] || fail 'This project has no API.'
         docker cp "$ca" "$(compose ps -q app):/tmp/local-ca.crt"
         app php scripts/test-api.php "$host" "$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge\").IPAddress}}" "$proxy")"
         exit ;;
+    test-reverb)
+        [ -f scripts/test-reverb.php ] || fail 'This project has no Reverb server.'
+        docker cp "$ca" "$(compose ps -q app):/tmp/local-ca.crt"
+        app php scripts/test-reverb.php "$host" "$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge\").IPAddress}}" "$proxy")"
+        exit ;;
     test-browser) sh scripts/browser; exit ;;
     build)
         if [ -f package.json ]; then
-            if ! docker image inspect laravel-starter-web-generator:1.0.0 >/dev/null 2>&1; then
-                docker build --target web-generator -t laravel-starter-web-generator:1.0.0 docker
+            if [ -f composer.json ]; then
+                if ! docker image inspect laravel-starter-web-generator:1.0.0 >/dev/null 2>&1; then
+                    docker build --target web-generator -t laravel-starter-web-generator:1.0.0 docker
+                fi
+                docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app laravel-starter-web-generator:1.0.0 npm run build
+            else
+                docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app node:22-bookworm-slim npm run build
             fi
-            docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app laravel-starter-web-generator:1.0.0 npm run build
         fi
         exit ;;
     quality)
-        app vendor/bin/pint --no-cache --test app routes database tests bootstrap/app.php
-        app vendor/bin/phpstan analyse --memory-limit=768M --no-progress --error-format=raw
-        if [ -f package.json ]; then
+        if [ -f go.mod ]; then
+            docker run --rm -e GOTOOLCHAIN=auto -v laravel-starter-go-pkg:/go/pkg -v laravel-starter-go-cache:/root/.cache/go-build -v "$PWD:/app" -w /app golang:1.26-bookworm go vet ./...
+        elif [ -f Cargo.toml ]; then
+            docker run --rm -e CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse -e CARGO_TARGET_DIR=/cargo-target -v laravel-starter-cargo:/usr/local/cargo/registry -v "${id}-cargo-target:/cargo-target" -v "$PWD:/app" -w /app rust:1-bookworm cargo check
+        else
+            app vendor/bin/pint --no-cache --test app routes database tests bootstrap/app.php
+            app vendor/bin/phpstan analyse --memory-limit=768M --no-progress --error-format=raw
+        fi
+        if [ -f package.json ] && grep -q '"types:check"' package.json; then
             docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app node:22-bookworm-slim npm run types:check
         fi
         exit ;;
@@ -73,11 +105,17 @@ case "${1-}" in
         fi
         docker network disconnect "$edge" "$proxy" 2>/dev/null || true
         compose down
+        docker volume rm "${id}-cargo-target" >/dev/null 2>&1 || true
         exit ;;
     reload)
         [ -f "$site" ] || fail 'Start this project before reloading.'
-        compose exec -T app php artisan octane:reload
-        compose restart worker scheduler ;;
+        if [ -f composer.json ]; then
+            compose exec -T app php artisan octane:reload
+        else
+            compose restart app
+        fi
+        compose restart worker scheduler
+        if grep -q '^  reverb:' compose.yaml 2>/dev/null; then compose restart reverb; fi ;;
     up)
         compose config --quiet
         if ! docker container inspect "$proxy" >/dev/null 2>&1; then
@@ -94,7 +132,11 @@ case "${1-}" in
         if ! docker network inspect "$edge" -f '{{range .Containers}}{{println .Name}}{{end}}' | grep -Fxq "$proxy"; then
             docker network connect "$edge" "$proxy"
         fi
-        printf '# %s\n%s {\n    tls internal\n    reverse_proxy %s-web:8000\n}\n' "$id" "$host" "$id" >"$site.tmp"
+        if grep -q '^  reverb:' compose.yaml 2>/dev/null; then
+            printf '# %s\n%s {\n    tls internal\n    handle /app* {\n        reverse_proxy %s-reverb:8080\n    }\n    reverse_proxy %s-web:8000\n}\n' "$id" "$host" "$id" "$id" >"$site.tmp"
+        else
+            printf '# %s\n%s {\n    tls internal\n    reverse_proxy %s-web:8000\n}\n' "$id" "$host" "$id" >"$site.tmp"
+        fi
         mv "$site.tmp" "$site"
         reload_proxy ;;
     *) fail 'Use up, reload or down.' ;;
