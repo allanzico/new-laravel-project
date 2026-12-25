@@ -11,6 +11,7 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -24,6 +25,7 @@ class AppServiceProvider extends ServiceProvider
             'release' => config('starter.release_id', 'local'),
             'status' => 'ok',
         ]));
+        Gate::define('viewApiDocs', static fn (?User $user = null): bool => true);
         DB::prohibitDestructiveCommands($this->app->isProduction());
         Password::defaults(fn () => app()->isProduction() ? Password::min(12)->mixedCase()->numbers()->symbols()->uncompromised() : Password::min(8));
         config(['filesystems.disks.r2' => config('starter.r2'), 'queue.connections.database.after_commit' => true]);

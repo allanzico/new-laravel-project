@@ -51,3 +51,23 @@ test('M7 alert router deduplicates, routes by severity, and delivers outage/reco
     $overdue = OperationsConfig::rescanDue('6h', '2026-12-23T00:00:00Z', '2026-12-23T08:00:00Z');
     check($overdue['overdue'] === true && $overdue['site_available'] === true, 'Overdue 6h rescan should alert while site stays available');
 });
+
+test('Local templates align backup columns, Mailpit search count, preview readiness, and Scramble gate', function () use ($skill) {
+    $backupScript = (string) file_get_contents($skill.'/assets/templates/common/scripts/backup/run.sh');
+    check(str_contains($backupScript, '"key"') && str_contains($backupScript, '"bytes"'), 'Backup script must select stored_files key and bytes');
+    check(!str_contains($backupScript, '["id", "user_id", "path", "name", "size"]'), 'Backup script still references missing path/size columns');
+    check(str_contains($backupScript, 'STARTER_BACKUP_UPLOAD'), 'Local backup script should not require remote R2 keys unless uploading');
+
+    $integration = (string) file_get_contents($skill.'/assets/templates/php/scripts/integration.php');
+    check(str_contains($integration, "->json('messages_count')"), 'Integration test must read Mailpit messages_count rather than global inbox total');
+
+    $provider = (string) file_get_contents($skill.'/assets/templates/php/app/Providers/AppServiceProvider.php');
+    check(str_contains($provider, "Gate::define('viewApiDocs'"), 'AppServiceProvider must define viewApiDocs gate for preview/production API docs');
+
+    $preview = (string) file_get_contents($skill.'/assets/templates/common/scripts/preview.sh');
+    check(str_contains($preview, 'start_period: 60s') && str_contains($preview, 'retries: 60'), 'Preview postgres healthcheck needs start_period and retries headroom');
+
+    $makefile = (string) file_get_contents($skill.'/assets/templates/common/Makefile');
+    $devScript = (string) file_get_contents($skill.'/assets/templates/common/scripts/dev');
+    check(str_contains($makefile, 'build ') && str_contains($devScript, 'laravel-starter-web-generator:1.0.0 npm run build'), 'Missing PHP+Node build target');
+});

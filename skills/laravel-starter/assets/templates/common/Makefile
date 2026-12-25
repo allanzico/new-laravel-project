@@ -1,4 +1,4 @@
-checks = quality fix test test-integration schedule-list schedule-run schedule-status schedule-logs
+checks = build quality fix test test-integration schedule-list schedule-run schedule-status schedule-logs
 ifneq ($(wildcard scripts/test-api.php),)
 checks += test-api
 endif

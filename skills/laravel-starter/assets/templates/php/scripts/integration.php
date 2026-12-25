@@ -18,7 +18,7 @@ $tag = bin2hex(random_bytes(10));
 $user = User::factory()->create(['email' => "$tag@example.test"]);
 $other = User::factory()->create();
 $service = app(FileService::class);
-$mailCount = fn () => Http::get('http://mailpit:8025/api/v1/search', ['query' => 'to:'.$user->email])->throw()->json('total');
+$mailCount = fn () => Http::get('http://mailpit:8025/api/v1/search', ['query' => 'to:'.$user->email])->throw()->json('messages_count');
 try {
     $file = $service->upload($user, UploadedFile::fake()->createWithContent('note.txt', 'private note'));
     try {

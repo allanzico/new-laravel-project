@@ -46,7 +46,39 @@ final class GenerateProject
         }
         if ($api) {
             self::edit("$dir/bootstrap/app.php", '->withRouting(', "->withRouting(\n        api: __DIR__.'/../routes/api.php',");
+            if ($web) {
+                self::pointNavDocsToApi($dir);
+            }
         }
+    }
+
+    /** Point stock React starter-kit Documentation nav links to Scramble /docs/api when API is enabled. */
+    public static function pointNavDocsToApi(string $dir): void
+    {
+        foreach (['resources/js/components/app-header.tsx', 'resources/js/components/app-sidebar.tsx'] as $rel) {
+            $path = "$dir/$rel";
+            if (!is_file($path)) {
+                continue;
+            }
+            $updated = self::replaceDocsNavLink((string) file_get_contents($path));
+            if ($updated !== null) {
+                self::write($path, $updated);
+            }
+        }
+    }
+
+    public static function replaceDocsNavLink(string $content): ?string
+    {
+        if (!str_contains($content, 'https://laravel.com/docs/starter-kits#react')) {
+            return null;
+        }
+        $updated = preg_replace(
+            "/title:\s*'Documentation',\s*\n(\s*)href:\s*'https:\/\/laravel\.com\/docs\/starter-kits#react',/",
+            "title: 'API Docs',\n$1href: '/docs/api',",
+            $content,
+            1
+        );
+        return is_string($updated) && $updated !== $content ? $updated : null;
     }
 
     private static function edit(string $path, string $match, string $replacement): void

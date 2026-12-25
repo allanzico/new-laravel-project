@@ -115,6 +115,7 @@ case "$action" in
             $compose_cmd run --rm --no-deps -T app vendor/bin/pint --quiet --no-cache app routes database tests bootstrap/app.php
             sh scripts/dev up
         fi
+        if [ -f package.json ]; then make build; fi
         make quality
         make test
         make test-integration

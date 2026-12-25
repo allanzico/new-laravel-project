@@ -384,3 +384,34 @@ test('Portable installed skill inspects and previews a project without chat hist
         check($previewed['has_changes'] === true && $previewed['groups_after']['Stack']['type'] === 'combined', 'Portable preview mismatch');
     });
 });
+
+test('Add an API updates stock starter-kit Documentation links to /docs/api while preserving custom links', function () use ($skill) {
+    scratch(function ($dir) use ($skill) {
+        $project = $dir.'/docslink';
+        mkdir($project);
+        $plan = ResolveProject::review(['name' => 'docslink', 'type' => 'web'], $project, '13.49.0');
+        scaffoldWebApp($project);
+        GenerateProject::configure($project, $plan, $skill.'/assets');
+        GenerateProject::seal($project);
+        if (!is_dir($project.'/resources/js/components')) {
+            mkdir($project.'/resources/js/components', 0755, true);
+        }
+        file_put_contents($project.'/resources/js/components/app-header.tsx', "const items = [\n    {\n        title: 'Documentation',\n        href: 'https://laravel.com/docs/starter-kits#react',\n        icon: BookOpen,\n    },\n];\n");
+        file_put_contents($project.'/resources/js/components/app-sidebar.tsx', "const items = [\n    {\n        title: 'Documentation',\n        href: 'https://custom.example.test/docs',\n        icon: BookOpen,\n    },\n];\n");
+
+        $preview = ChangePlan::preview($project, ['feature' => 'api'], $skill.'/assets');
+        check(in_array('resources/js/components/app-header.tsx', $preview['files']['update'], true), 'Stock app-header.tsx should update to /docs/api');
+        check(!in_array('resources/js/components/app-sidebar.tsx', $preview['files']['update'], true), 'Customized app-sidebar.tsx must not be overwritten');
+
+        $applied = ChangePlan::apply($project, ['feature' => 'api'], $preview['approval'], $skill.'/assets', [
+            'no_branch' => true,
+            'install_packages' => static fn () => ['laravel/sanctum' => '4.5.0', 'dedoc/scramble' => '0.13.55'],
+            'verify' => static fn () => true,
+        ]);
+        check($applied['record_updated'] === true, 'Expected verified apply');
+        $header = (string) file_get_contents($project.'/resources/js/components/app-header.tsx');
+        $sidebar = (string) file_get_contents($project.'/resources/js/components/app-sidebar.tsx');
+        check(str_contains($header, "href: '/docs/api'") && str_contains($header, "title: 'API Docs'"), 'Header link not updated');
+        check(str_contains($sidebar, 'https://custom.example.test/docs'), 'Custom sidebar link changed');
+    });
+});

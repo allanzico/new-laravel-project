@@ -215,6 +215,27 @@ final class ChangePlan
         $userOutcome = self::planUserModel($dir, $record, $baseline);
         self::collectOutcome('app/Models/User.php', $userOutcome, $filesUpdate, $filesMerge, $conflicts);
 
+        // 4. Stock React starter-kit Documentation links -> /docs/api (only if untouched from stock URL)
+        foreach (['resources/js/components/app-header.tsx', 'resources/js/components/app-sidebar.tsx'] as $navRel) {
+            $navFull = $dir.'/'.$navRel;
+            if (!is_file($navFull)) {
+                continue;
+            }
+            $navContent = (string) file_get_contents($navFull);
+            if (!str_contains($navContent, 'https://laravel.com/docs/starter-kits#react')) {
+                continue;
+            }
+            $navUpdated = preg_replace(
+                "/title:\s*'Documentation',\s*\n(\s*)href:\s*'https:\/\/laravel\.com\/docs\/starter-kits#react',/",
+                "title: 'API Docs',\n$1href: '/docs/api',",
+                $navContent,
+                1
+            );
+            if (is_string($navUpdated) && $navUpdated !== $navContent) {
+                $filesUpdate[] = ['path' => $navRel, 'content' => $navUpdated];
+            }
+        }
+
         $preserved = array_values(array_diff(
             $inspection['files']['modified'],
             ['bootstrap/app.php', 'app/Models/User.php']

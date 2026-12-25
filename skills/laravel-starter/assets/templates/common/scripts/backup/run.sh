@@ -2,10 +2,12 @@
 set -eu
 cd "$(dirname "$0")/../.."
 [ -n "${BACKUP_PASSPHRASE-}" ] || { echo 'Set BACKUP_PASSPHRASE to encrypt backup archive.' >&2; exit 1; }
-[ -n "${BACKUP_ACCESS_KEY_ID-}" ] && [ -n "${BACKUP_SECRET_ACCESS_KEY-}" ] || {
-    echo 'Provide dedicated BACKUP_ACCESS_KEY_ID and BACKUP_SECRET_ACCESS_KEY.' >&2
-    exit 1
-}
+if [ "${STARTER_BACKUP_UPLOAD:-0}" = "1" ]; then
+    [ -n "${BACKUP_ACCESS_KEY_ID-}" ] && [ -n "${BACKUP_SECRET_ACCESS_KEY-}" ] || {
+        echo 'Provide dedicated BACKUP_ACCESS_KEY_ID and BACKUP_SECRET_ACCESS_KEY.' >&2
+        exit 1
+    }
+fi
 
 out_dir=${STARTER_BACKUP_DIR:-.starter/backups}
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -21,7 +23,9 @@ docker compose --env-file .env -f compose.yaml -p "$id" exec -T app php -r '
 require "vendor/autoload.php";
 $app = require "bootstrap/app.php";
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-$files = App\Models\StoredFile::all(["id", "user_id", "path", "name", "size"])->toArray();
+$files = App\Models\StoredFile::all(["id", "user_id", "key", "name", "bytes"])->map(
+    static fn ($f) => ["id" => $f->id, "user_id" => $f->user_id, "path" => $f->key, "key" => $f->key, "name" => $f->name, "bytes" => $f->bytes]
+)->all();
 echo json_encode(["files" => $files, "users" => App\Models\User::count()], JSON_PRETTY_PRINT) . "\n";
 ' > "$work/manifest.json"
 

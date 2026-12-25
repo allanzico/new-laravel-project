@@ -164,7 +164,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \$\$POSTGRES_USER -d \$\$POSTGRES_DB"]
       interval: 2s
       timeout: 3s
-      retries: 30
+      start_period: 60s
+      retries: 60
   mailpit:
     image: axllent/mailpit:v1.27
     ports: ["127.0.0.1::8025"]

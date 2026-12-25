@@ -28,6 +28,14 @@ case "${1-}" in
         app php scripts/test-api.php "$host" "$(docker inspect -f "{{(index .NetworkSettings.Networks \"$edge\").IPAddress}}" "$proxy")"
         exit ;;
     test-browser) sh scripts/browser; exit ;;
+    build)
+        if [ -f package.json ]; then
+            if ! docker image inspect laravel-starter-web-generator:1.0.0 >/dev/null 2>&1; then
+                docker build --target web-generator -t laravel-starter-web-generator:1.0.0 docker
+            fi
+            docker run --rm --user "$STARTER_UID:$STARTER_GID" -e HOME=/tmp -v "$PWD:/app" -w /app laravel-starter-web-generator:1.0.0 npm run build
+        fi
+        exit ;;
     quality)
         app vendor/bin/pint --no-cache --test app routes database tests bootstrap/app.php
         app vendor/bin/phpstan analyse --memory-limit=768M --no-progress --error-format=raw
