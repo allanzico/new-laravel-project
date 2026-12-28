@@ -1,5 +1,5 @@
 {
-  "name": "laravel-starter/cli",
+  "name": "allanzico/laravel-starter",
   "description": "Portable Laravel Starter CLI and generator package",
   "type": "project",
   "license": "MIT",
