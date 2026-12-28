@@ -7,7 +7,7 @@ Laravel Starter is a model-agnostic [Agent Skills](https://agentskills.io/specif
 Use `npx skills` and explicitly include `antigravity` alongside your other agents so `~/.gemini/config/skills/laravel-starter` is populated as well as `~/.agents/skills/` and `~/.claude/skills/`:
 
 ```sh
-npx skills add allanzico/laravel-new-project -g -a antigravity codex claude-code gemini-cli
+npx skills add allanzico/new-laravel-project -g -a antigravity codex claude-code gemini-cli
 ```
 
 (`-a '*'` targets every supported agent.)

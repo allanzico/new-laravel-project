@@ -4,19 +4,19 @@ Start a Laravel project from chat in a fresh workspace. Install the [portable, m
 
 ```sh
 # Vercel skills.sh / cross-agent CLI (Antigravity, Codex, Claude Code, Gemini CLI)
-npx skills add allanzico/laravel-new-project -g -a antigravity codex claude-code gemini-cli
+npx skills add allanzico/new-laravel-project -g -a antigravity codex claude-code gemini-cli
 
 # Google Antigravity plugin CLI
-agy plugin install https://github.com/allanzico/laravel-new-project
+agy plugin install https://github.com/allanzico/new-laravel-project
 
 # Gemini CLI
-gemini skills install https://github.com/allanzico/laravel-new-project.git --path skills/laravel-starter
+gemini skills install https://github.com/allanzico/new-laravel-project.git --path skills/laravel-starter
 
 # Laravel Boost (inside an existing Laravel project)
-php artisan boost:add-skill allanzico/laravel-new-project
+php artisan boost:add-skill allanzico/new-laravel-project
 ```
 
-For **Claude Code Plugin Marketplace**, run `/plugin marketplace add allanzico/laravel-new-project` then `/plugin install laravel-starter@laravel-starter-marketplace`.
+For **Claude Code Plugin Marketplace**, run `/plugin marketplace add allanzico/new-laravel-project` then `/plugin install laravel-starter@laravel-starter-marketplace`.
 
 > **Antigravity / T3 Code with Gemini note:** T3 Code's Antigravity provider reads global skills from `~/.gemini/config/skills/`, not `~/.agents/skills/`. When using `npx skills`, always include `-a antigravity` (or `-a '*'`), or symlink `~/.agents/skills/laravel-starter` into `~/.gemini/config/skills/laravel-starter`, and open a fresh thread. See [Setup and provider locations](skills/laravel-starter/references/setup.md) for self-hosted and per-provider paths.
 
