@@ -2,6 +2,13 @@
   "name": "laravel-starter/cli",
   "description": "Portable Laravel Starter CLI and generator package",
   "type": "project",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "allanzico",
+      "homepage": "https://github.com/allanzico"
+    }
+  ],
   "require": {
     "php": ">=8.1"
   },

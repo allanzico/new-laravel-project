@@ -1,0 +1,13 @@
+{
+  "name": "laravel-starter",
+  "version": "1.0.0",
+  "description": "Start, inspect, evolve, scan, and rehearse Laravel applications from chat across AI coding assistants.",
+  "author": {
+    "name": "allanzico",
+    "url": "https://github.com/allanzico"
+  },
+  "homepage": "https://github.com/allanzico/laravel-new-project",
+  "repository": "https://github.com/allanzico/laravel-new-project",
+  "license": "MIT",
+  "keywords": ["laravel", "php", "docker", "caddy", "octane", "starter"]
+}

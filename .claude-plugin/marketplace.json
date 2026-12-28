@@ -1,0 +1,18 @@
+{
+  "name": "laravel-starter-marketplace",
+  "owner": {
+    "name": "allanzico",
+    "url": "https://github.com/allanzico"
+  },
+  "metadata": {
+    "description": "Official Laravel Starter marketplace plugin to start, inspect, evolve, scan, and rehearse Laravel applications from chat.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "laravel-starter",
+      "description": "Start, inspect, evolve, scan, and rehearse Laravel applications from chat across AI coding assistants.",
+      "source": "./"
+    }
+  ]
+}

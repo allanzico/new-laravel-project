@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "laravel-starter",
+  "displayName": "Laravel Starter",
+  "version": "1.0.0",
+  "description": "Start, inspect, evolve, scan, and rehearse Laravel applications from chat across AI coding assistants.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "$laravel-starter new Laravel project",
+    "$laravel-starter Show my setup",
+    "$laravel-starter Add an API"
+  ],
+  "author": {
+    "name": "allanzico",
+    "url": "https://github.com/allanzico"
+  },
+  "homepage": "https://github.com/allanzico/laravel-new-project",
+  "repository": "https://github.com/allanzico/laravel-new-project",
+  "license": "MIT",
+  "keywords": ["laravel", "php", "docker", "caddy", "octane", "starter"]
+}
